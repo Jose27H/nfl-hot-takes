@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { computeBoard, gradeList, GRADE_DEPTH, TAKE_GAP } from './public/consensus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -14,6 +15,11 @@ const GROUP_CODE = process.env.GROUP_CODE || ''; // if set, required to sign up
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const POSITIONS = ['QB', 'RB', 'WR', 'TE'];
 const SESSION_DAYS = 60;
+// Fantasy scoring used for grading: ppr | half | std
+const SCORING = ['ppr', 'half', 'std'].includes(process.env.SCORING) ? process.env.SCORING : 'ppr';
+const PTS_COL = { ppr: 'pts_ppr', half: 'pts_half', std: 'pts_std' }[SCORING];
+const SCORING_LABEL = { ppr: 'PPR', half: 'Half-PPR', std: 'Standard' }[SCORING];
+const STAT_FIELDS = ['pass_yd', 'pass_td', 'pass_int', 'pass_att', 'pass_cmp', 'rush_att', 'rush_yd', 'rush_td', 'rec_tgt', 'rec', 'rec_yd', 'rec_td', 'fum_lost'];
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'nfl.db'));
@@ -49,7 +55,34 @@ db.exec(`
     PRIMARY KEY (user_id, period, pos)
   );
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+  -- every save, so grading can use each list exactly as it stood at kickoff
+  CREATE TABLE IF NOT EXISTS ranking_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    pos TEXT NOT NULL,
+    list TEXT NOT NULL,
+    tiers TEXT NOT NULL DEFAULT '[]',
+    saved_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ranking_log_lookup ON ranking_log(user_id, pos, saved_at);
+  CREATE TABLE IF NOT EXISTS stats (
+    season INTEGER NOT NULL, week INTEGER NOT NULL, player_id TEXT NOT NULL,
+    pts_ppr REAL NOT NULL, pts_half REAL NOT NULL, pts_std REAL NOT NULL,
+    line TEXT NOT NULL,
+    PRIMARY KEY (season, week, player_id)
+  );
+  CREATE TABLE IF NOT EXISTS stat_weeks (
+    season INTEGER NOT NULL, week INTEGER NOT NULL, fetched_at INTEGER NOT NULL, final INTEGER NOT NULL,
+    PRIMARY KEY (season, week)
+  );
 `);
+// migrations
+if (!db.prepare("SELECT 1 FROM pragma_table_info('rankings') WHERE name='tiers'").get()) {
+  db.exec("ALTER TABLE rankings ADD COLUMN tiers TEXT NOT NULL DEFAULT '[]'");
+}
+if (!db.prepare('SELECT 1 FROM ranking_log LIMIT 1').get()) {
+  db.exec('INSERT INTO ranking_log(user_id,pos,list,tiers,saved_at) SELECT user_id,pos,list,tiers,updated_at FROM rankings ORDER BY updated_at');
+}
 
 const now = () => Date.now();
 const getMeta = (k) => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
@@ -85,7 +118,8 @@ const periodOf = (s) => s.season * 100 + s.week;
 async function refreshPlayers(force = false) {
   const last = Number(getMeta('players_refreshed') || 0);
   const count = db.prepare('SELECT COUNT(*) c FROM players WHERE custom=0').get().c;
-  if (!force && count > 0 && now() - last < 24 * 3600 * 1000) return;
+  const upgrade = !getMeta('players_v2'); // v2 keeps inactive players too, so stats & old rankings resolve
+  if (!force && !upgrade && count > 0 && now() - last < 24 * 3600 * 1000) return;
   try {
     console.log('Refreshing players from Sleeper…');
     const r = await fetch('https://api.sleeper.app/v1/players/nfl', { signal: AbortSignal.timeout(60000) });
@@ -97,17 +131,176 @@ async function refreshPlayers(force = false) {
     db.exec("UPDATE players SET team=NULL, pop=NULL WHERE custom=0");
     let n = 0;
     for (const p of Object.values(all)) {
-      if (!POSITIONS.includes(p.position) || !p.team || !p.active) continue;
-      upsert.run(String(p.player_id), p.full_name || `${p.first_name} ${p.last_name}`, p.position, p.team, p.search_rank ?? null);
+      if (!POSITIONS.includes(p.position)) continue;
+      const rankable = p.team && p.active;
+      upsert.run(String(p.player_id), p.full_name || `${p.first_name} ${p.last_name}`, p.position, rankable ? p.team : null, rankable ? (p.search_rank ?? null) : null);
       n++;
     }
     db.exec('COMMIT');
     setMeta('players_refreshed', now());
+    if (upgrade) { setMeta('players_v2', 1); db.exec('DELETE FROM stat_weeks'); } // re-fetch stats with the fuller player list
     console.log(`Loaded ${n} players.`);
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
     console.error('Player refresh failed (custom players still work):', e.message);
   }
+}
+
+
+// ---------- schedule, kickoff locks, stats, grading ----------
+// A week's lock = 16:00 UTC (11am–noon ET) on the day of that week's first game.
+// Your list as it stood at the lock is what gets graded for that week.
+async function scheduleFor(season) {
+  const key = `schedule_${season}`;
+  const cached = getMeta(key);
+  if (cached) {
+    const c = JSON.parse(cached);
+    if (now() - c.at < 24 * 3600 * 1000) return c.firstDay;
+  }
+  try {
+    const r = await fetch(`https://api.sleeper.app/schedule/nfl/regular/${season}`, { signal: AbortSignal.timeout(10000) });
+    const games = await r.json();
+    const firstDay = {};
+    for (const g of games) if (!firstDay[g.week] || g.date < firstDay[g.week]) firstDay[g.week] = g.date;
+    setMeta(key, JSON.stringify({ at: now(), firstDay }));
+    return firstDay;
+  } catch {
+    return cached ? JSON.parse(cached).firstDay : {};
+  }
+}
+async function lockAt(season, week) {
+  const day = (await scheduleFor(season))[week];
+  if (day) {
+    const [y, m, d] = day.split('-').map(Number);
+    return Date.UTC(y, m - 1, d, 16);
+  }
+  // fallback: Thursday after Labor Day + (week-1) weeks
+  const sept1 = new Date(Date.UTC(season, 8, 1));
+  const laborDay = 1 + ((8 - sept1.getUTCDay()) % 7);
+  return Date.UTC(season, 8, laborDay + 3 + (week - 1) * 7, 16);
+}
+// Last regular-season week whose games are all done.
+function lastCompletedWeek(s) {
+  if (s.seasonType === 'regular') return Math.min(s.week - 1, 18);
+  if (s.seasonType === 'post' || s.seasonType === 'off') return 18;
+  return 0;
+}
+async function nextLock(s) {
+  if (s.seasonType !== 'regular') return null;
+  for (let w = s.week; w <= 18; w++) {
+    const at = await lockAt(s.season, w);
+    if (at > now()) return { week: w, at };
+  }
+  return null;
+}
+
+const statFetches = new Map();
+async function ensureStats(season, week) {
+  const s = await nflState();
+  const final = week <= lastCompletedWeek(s) - 1 ? 1 : 0; // stat corrections settle after a week
+  const row = db.prepare('SELECT fetched_at, final FROM stat_weeks WHERE season=? AND week=?').get(season, week);
+  if (row && (row.final || now() - row.fetched_at < 3600 * 1000)) return;
+  const key = `${season}-${week}`;
+  if (statFetches.has(key)) return statFetches.get(key);
+  const job = (async () => {
+    try {
+      const r = await fetch(`https://api.sleeper.app/v1/stats/nfl/regular/${season}/${week}`, { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+      const rows = Array.isArray(data) ? data : Object.entries(data).map(([player_id, stats]) => ({ player_id, stats }));
+      const isOurs = db.prepare('SELECT 1 FROM players WHERE id=?');
+      const ins = db.prepare('INSERT INTO stats(season,week,player_id,pts_ppr,pts_half,pts_std,line) VALUES(?,?,?,?,?,?,?)');
+      db.exec('BEGIN');
+      db.prepare('DELETE FROM stats WHERE season=? AND week=?').run(season, week);
+      for (const { player_id, stats: st } of rows) {
+        if (!st || !(st.gp > 0) || !isOurs.get(String(player_id))) continue; // only players who actually played
+        const line = {};
+        for (const f of STAT_FIELDS) if (st[f]) line[f] = st[f];
+        ins.run(season, week, String(player_id), st.pts_ppr ?? 0, st.pts_half_ppr ?? 0, st.pts_std ?? 0, JSON.stringify(line));
+      }
+      db.prepare(`INSERT INTO stat_weeks(season,week,fetched_at,final) VALUES(?,?,?,?)
+        ON CONFLICT(season,week) DO UPDATE SET fetched_at=excluded.fetched_at, final=excluded.final`).run(season, week, now(), final);
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch {}
+      console.error(`Stats fetch failed for ${season} week ${week}:`, e.message);
+    } finally { statFetches.delete(key); }
+  })();
+  statFetches.set(key, job);
+  return job;
+}
+async function prefetchStats() {
+  const s = await nflState();
+  for (let w = 1; w <= lastCompletedWeek(s); w++) await ensureStats(s.season, w);
+}
+
+// Points + positional finish for one week. finish: 1 = top scorer at that position.
+function weekPoints(season, week, pos) {
+  const rows = db.prepare(`SELECT s.player_id id, s.${PTS_COL} pts FROM stats s JOIN players p ON p.id=s.player_id
+    WHERE s.season=? AND s.week=? AND p.pos=? ORDER BY pts DESC`).all(season, week, pos);
+  const pts = {}, finish = {};
+  let rank = 0, prev = null;
+  rows.forEach((r, i) => { if (r.pts !== prev) { rank = i + 1; prev = r.pts; } pts[r.id] = r.pts; finish[r.id] = rank; });
+  return { pts, finish };
+}
+// Each person's list exactly as it stood at time t.
+function listsAt(pos, t) {
+  return db.prepare(`SELECT l.user_id AS userId, u.display_name AS displayName, u.username, l.list, l.tiers
+    FROM ranking_log l JOIN users u ON u.id=l.user_id
+    WHERE l.pos=? AND l.id = (SELECT id FROM ranking_log l2 WHERE l2.user_id=l.user_id AND l2.pos=l.pos AND l2.saved_at<=?
+                              ORDER BY l2.saved_at DESC, l2.id DESC LIMIT 1)`).all(pos, t)
+    .map((r) => ({ ...r, list: JSON.parse(r.list), tiers: JSON.parse(r.tiers) }))
+    .filter((r) => r.list.length);
+}
+
+const gradeCache = new Map();
+async function gradeWeek(season, week) {
+  await ensureStats(season, week);
+  const lock = await lockAt(season, week);
+  const stamp = [db.prepare('SELECT MAX(id) m FROM ranking_log').get().m,
+    db.prepare('SELECT fetched_at FROM stat_weeks WHERE season=? AND week=?').get(season, week)?.fetched_at, SCORING].join(':');
+  const key = `${season}-${week}`;
+  if (gradeCache.get(key)?.stamp === stamp) return gradeCache.get(key).value;
+
+  const out = { week, lock, perUser: {}, group: {}, takes: [], lists: {}, consensus: {}, points: {} };
+  for (const pos of POSITIONS) {
+    const entries = listsAt(pos, lock);
+    const { pts, finish } = weekPoints(season, week, pos);
+    out.lists[pos] = entries;
+    out.points[pos] = { pts, finish };
+    if (!entries.length || !Object.keys(pts).length) continue;
+    const board = computeBoard(entries);
+    out.consensus[pos] = board.rows.map((r) => r.id);
+    out.group[pos] = gradeList(out.consensus[pos], pts, GRADE_DEPTH[pos]);
+    for (const e of entries) {
+      (out.perUser[e.userId] ||= {})[pos] = gradeList(e.list, pts, GRADE_DEPTH[pos]);
+      if (entries.length < 2) continue;
+      e.list.forEach((id, i) => {
+        const mine = i + 1, grp = board.byId[id].rank, fin = finish[id];
+        if (!fin || Math.abs(mine - grp) < TAKE_GAP || Math.min(mine, grp) > GRADE_DEPTH[pos]) return;
+        const margin = Math.abs(grp - fin) - Math.abs(mine - fin);
+        if (margin === 0) return;
+        out.takes.push({ userId: e.userId, pos, id, mine, group: grp, finish: fin, pts: pts[id], right: margin > 0, margin,
+          heat: Math.abs(margin) / Math.sqrt(Math.min(mine, grp, fin)), week });
+      });
+    }
+  }
+  gradeCache.set(key, { stamp, value: out });
+  return out;
+}
+const sumGrades = (gs) => gs.reduce((a, g) => ({ correct: a.correct + (g?.correct || 0), pairs: a.pairs + (g?.pairs || 0) }), { correct: 0, pairs: 0 });
+const pct = (g) => (g && g.pairs ? g.correct / g.pairs : null);
+async function gradedWeeks() {
+  const s = await nflState();
+  const weeks = [];
+  for (let w = 1; w <= lastCompletedWeek(s); w++) {
+    const g = await gradeWeek(s.season, w);
+    if (Object.keys(g.perUser).length) weeks.push(g);
+  }
+  return { season: s.season, weeks };
+}
+function allUsers() {
+  return db.prepare('SELECT id, username, display_name AS displayName FROM users ORDER BY id').all();
 }
 
 // ---------- auth ----------
@@ -177,10 +370,10 @@ const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 // Each user's ranking "as of" a period = their latest saved list at or before it.
 function effectiveRankings(pos, period) {
   return db.prepare(`
-    SELECT r.user_id AS userId, u.display_name AS displayName, u.username, r.list, r.period, r.updated_at AS updatedAt
+    SELECT r.user_id AS userId, u.display_name AS displayName, u.username, r.list, r.tiers, r.period, r.updated_at AS updatedAt
     FROM rankings r JOIN users u ON u.id=r.user_id
     WHERE r.pos=? AND r.period = (SELECT MAX(period) FROM rankings r2 WHERE r2.user_id=r.user_id AND r2.pos=r.pos AND r2.period<=?)
-  `).all(pos, period).map((r) => ({ ...r, list: JSON.parse(r.list) }));
+  `).all(pos, period).map((r) => ({ ...r, list: JSON.parse(r.list), tiers: JSON.parse(r.tiers) }));
 }
 function playersById(ids) {
   if (!ids.size) return {};
@@ -198,7 +391,11 @@ async function api(req, res, url) {
   switch (route) {
     case 'GET /api/me': {
       const s = await nflState();
-      return send(res, 200, { user: currentUser(req), state: { ...s, period: periodOf(s) }, needsCode: !!GROUP_CODE, positions: POSITIONS });
+      const user = currentUser(req);
+      return send(res, 200, {
+        user, state: { ...s, period: periodOf(s), nextLock: await nextLock(s), scoring: SCORING_LABEL },
+        needsCode: !!GROUP_CODE, positions: POSITIONS, users: user ? allUsers() : [],
+      });
     }
     case 'POST /api/signup': {
       const b = await readJson(req);
@@ -266,9 +463,9 @@ async function api(req, res, url) {
       const s = await nflState();
       const out = {};
       for (const pos of POSITIONS) {
-        const r = db.prepare('SELECT list, period, updated_at FROM rankings WHERE user_id=? AND pos=? AND period<=? ORDER BY period DESC LIMIT 1')
+        const r = db.prepare('SELECT list, tiers, period, updated_at FROM rankings WHERE user_id=? AND pos=? AND period<=? ORDER BY period DESC LIMIT 1')
           .get(me.id, pos, periodOf(s));
-        out[pos] = r ? { list: JSON.parse(r.list), period: r.period, updatedAt: r.updated_at } : { list: [], period: null };
+        out[pos] = r ? { list: JSON.parse(r.list), tiers: JSON.parse(r.tiers), period: r.period, updatedAt: r.updated_at } : { list: [], tiers: [], period: null };
       }
       const ids = new Set(Object.values(out).flatMap((r) => r.list));
       return send(res, 200, { rankings: out, players: playersById(ids) });
@@ -282,11 +479,119 @@ async function api(req, res, url) {
       const list = [...new Set(b.list.map(String))];
       const check = db.prepare('SELECT pos FROM players WHERE id=?');
       for (const id of list) if (check.get(id)?.pos !== pos) throw new HttpError(400, `Unknown ${pos}: ${id}`);
+      // tier breaks: indices where a new tier starts (1..len-1)
+      const tiers = [...new Set((Array.isArray(b.tiers) ? b.tiers : []).map(Number)
+        .filter((t) => Number.isInteger(t) && t >= 1 && t < list.length))].sort((x, y) => x - y).slice(0, 30);
       const period = periodOf(await nflState());
-      db.prepare(`INSERT INTO rankings(user_id,period,pos,list,updated_at) VALUES(?,?,?,?,?)
-        ON CONFLICT(user_id,period,pos) DO UPDATE SET list=excluded.list, updated_at=excluded.updated_at`)
-        .run(me.id, period, pos, JSON.stringify(list), now());
+      const t = now();
+      db.prepare(`INSERT INTO rankings(user_id,period,pos,list,tiers,updated_at) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(user_id,period,pos) DO UPDATE SET list=excluded.list, tiers=excluded.tiers, updated_at=excluded.updated_at`)
+        .run(me.id, period, pos, JSON.stringify(list), JSON.stringify(tiers), t);
+      db.prepare('INSERT INTO ranking_log(user_id,pos,list,tiers,saved_at) VALUES(?,?,?,?,?)').run(me.id, pos, JSON.stringify(list), JSON.stringify(tiers), t);
       return send(res, 200, { ok: true, period });
+    }
+    case 'GET /api/standings': {
+      requireUser(req);
+      const { season, weeks } = await gradedWeeks();
+      const users = {};
+      const group = { total: { correct: 0, pairs: 0 }, perPos: {}, weekly: [] };
+      const takes = [];
+      for (const g of weeks) {
+        for (const [uid, byPos] of Object.entries(g.perUser)) {
+          const u = (users[uid] ||= { userId: Number(uid), total: { correct: 0, pairs: 0 }, perPos: {}, weekly: [], record: { w: 0, l: 0 } });
+          const wk = sumGrades(Object.values(byPos));
+          u.total = sumGrades([u.total, wk]);
+          for (const [pos, gr] of Object.entries(byPos)) u.perPos[pos] = sumGrades([u.perPos[pos], gr]);
+          if (wk.pairs) u.weekly.push({ week: g.week, acc: pct(wk) });
+        }
+        const gw = sumGrades(Object.values(g.group));
+        group.total = sumGrades([group.total, gw]);
+        for (const [pos, gr] of Object.entries(g.group)) group.perPos[pos] = sumGrades([group.perPos[pos], gr]);
+        if (gw.pairs) group.weekly.push({ week: g.week, acc: pct(gw) });
+        for (const t of g.takes) { const u = users[t.userId]; if (u) u.record[t.right ? 'w' : 'l']++; takes.push(t); }
+      }
+      for (const u of Object.values(users)) {
+        const mine = takes.filter((t) => t.userId === u.userId);
+        u.best = mine.filter((t) => t.right).sort((a, b) => b.heat - a.heat).slice(0, 3);
+        u.worst = mine.filter((t) => !t.right).sort((a, b) => b.heat - a.heat).slice(0, 3);
+        u.bestWeek = u.weekly.reduce((b, w) => (!b || w.acc > b.acc ? w : b), null);
+      }
+      const ids = new Set(takes.map((t) => t.id));
+      return send(res, 200, { season, scoring: SCORING_LABEL, depth: GRADE_DEPTH, weeks: weeks.map((g) => g.week),
+        users: Object.values(users), group, players: playersById(ids) });
+    }
+    case 'GET /api/recap': {
+      requireUser(req);
+      const s = await nflState();
+      const last = lastCompletedWeek(s);
+      const week = Number(url.searchParams.get('week')) || last;
+      if (week < 1 || week > last) throw new HttpError(400, 'That week isn\'t finished yet');
+      const g = await gradeWeek(s.season, week);
+      const prevLock = week > 1 ? await lockAt(s.season, week - 1) : null;
+      const ids = new Set(g.takes.map((t) => t.id));
+      const top = {}, movers = {}, flip = {};
+      for (const pos of POSITIONS) {
+        const { pts, finish } = g.points[pos];
+        const cons = g.consensus[pos] || [];
+        top[pos] = Object.keys(pts).sort((a, b) => finish[a] - finish[b]).slice(0, 5).map((id) => {
+          ids.add(id);
+          const ranks = {};
+          for (const e of g.lists[pos]) { const i = e.list.indexOf(id); if (i >= 0) ranks[e.userId] = i + 1; }
+          return { id, pts: pts[id], finish: finish[id], groupRank: cons.indexOf(id) + 1 || null, ranks };
+        });
+        if (prevLock == null) continue;
+        const before = listsAt(pos, prevLock);
+        const prevCons = computeBoard(before).rows.map((r) => r.id);
+        movers[pos] = cons.map((id, i) => ({ id, to: i + 1, from: prevCons.indexOf(id) + 1 }))
+          .filter((m) => m.from && m.from !== m.to);
+        movers[pos].forEach((m) => ids.add(m.id));
+        for (const e of g.lists[pos]) {
+          const old = before.find((b) => b.userId === e.userId);
+          if (!old) continue;
+          const f = (flip[e.userId] ||= { userId: e.userId, moved: 0, added: 0, dropped: 0 });
+          e.list.forEach((id, i) => { const j = old.list.indexOf(id); if (j < 0) f.added++; else f.moved += Math.abs(i - j); });
+          f.dropped += old.list.filter((id) => !e.list.includes(id)).length;
+        }
+      }
+      const rankers = Object.entries(g.perUser).map(([uid, byPos]) => ({ userId: Number(uid), total: sumGrades(Object.values(byPos)), perPos: byPos }));
+      const weeks = (await gradedWeeks()).weeks.map((w) => w.week);
+      return send(res, 200, { season: s.season, week, weeks, scoring: SCORING_LABEL, lock: g.lock,
+        rankers, group: sumGrades(Object.values(g.group)), takes: g.takes, top, movers, flip: Object.values(flip), players: playersById(ids) });
+    }
+    case 'GET /api/player': {
+      requireUser(req);
+      const id = url.searchParams.get('id') || '';
+      const player = db.prepare('SELECT id,name,pos,team,custom FROM players WHERE id=?').get(id);
+      if (!player) throw new HttpError(404, 'No such player');
+      const s = await nflState();
+      const season = s.season;
+      const last = lastCompletedWeek(s);
+      for (let w = 1; w <= last; w++) await ensureStats(season, w);
+      const weeks = [];
+      for (let w = 1; w <= last; w++) {
+        const { pts, finish } = weekPoints(season, w, player.pos);
+        const row = db.prepare('SELECT line FROM stats WHERE season=? AND week=? AND player_id=?').get(season, w, id);
+        weeks.push(row ? { week: w, played: true, pts: pts[id], finish: finish[id], line: JSON.parse(row.line) } : { week: w, played: false });
+      }
+      const totals = db.prepare(`SELECT s.player_id id, SUM(s.${PTS_COL}) total FROM stats s JOIN players p ON p.id=s.player_id
+        WHERE s.season=? AND s.week<=? AND p.pos=? GROUP BY s.player_id ORDER BY total DESC`).all(season, last, player.pos);
+      const seasonRank = totals.findIndex((t) => t.id === id) + 1 || null;
+      const line = {};
+      for (const w of weeks) if (w.line) for (const [k, v] of Object.entries(w.line)) line[k] = (line[k] || 0) + v;
+      const played = weeks.filter((w) => w.played);
+      const total = played.reduce((a, w) => a + w.pts, 0);
+      // ranking history: group consensus + each person, per saved week this season
+      const periods = db.prepare('SELECT DISTINCT period FROM rankings WHERE pos=? AND period>=? AND period<? ORDER BY period')
+        .all(player.pos, season * 100, (season + 1) * 100).map((r) => r.period);
+      const history = periods.map((period) => {
+        const entries = effectiveRankings(player.pos, period);
+        const board = computeBoard(entries);
+        const ranks = {};
+        for (const e of entries) { const i = e.list.indexOf(id); if (i >= 0) ranks[e.userId] = i + 1; }
+        return { period, group: board.byId[id]?.rank ?? null, ranks };
+      });
+      return send(res, 200, { player, season, scoring: SCORING_LABEL, weeks,
+        summary: { total, games: played.length, ppg: played.length ? total / played.length : 0, seasonRank, line }, history });
     }
     case 'GET /api/periods': {
       const s = await nflState();
@@ -345,8 +650,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 db.prepare('DELETE FROM sessions WHERE expires_at<?').run(now());
-refreshPlayers();
+refreshPlayers().then(prefetchStats);
 setInterval(() => refreshPlayers(), 6 * 3600 * 1000).unref();
+setInterval(() => prefetchStats(), 3600 * 1000).unref();
 server.listen(PORT, () => {
   console.log(`🏈 NFL Rankings running at http://localhost:${PORT}`);
   if (!GROUP_CODE) console.log('   (Tip: set GROUP_CODE=something so only your friends can sign up)');

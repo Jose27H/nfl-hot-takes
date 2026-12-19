@@ -1,6 +1,17 @@
 // Hot Takes HQ — frontend. No framework, no build step.
+import { computeBoard, tierOf, groupTierBreaks, GRADE_DEPTH } from './consensus.js';
+import { lineChart, barChart } from './charts.js';
 const POS_NAMES = { QB: 'Quarterbacks', RB: 'Running Backs', WR: 'Wide Receivers', TE: 'Tight Ends' };
-let ME = null, STATE = null, POSITIONS = ['QB', 'RB', 'WR', 'TE'], NEEDS_CODE = false;
+let ME = null, STATE = null, POSITIONS = ['QB', 'RB', 'WR', 'TE'], NEEDS_CODE = false, USERS = [];
+// Categorical palette (validated for CVD + contrast on the card surface). Color follows the person, never their rank.
+const PALETTE = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const GROUP_COLOR = '#8b99b8';
+const colorFor = (uid) => { const i = USERS.findIndex((u) => u.id === uid); return i >= 0 && i < PALETTE.length ? PALETTE[i] : GROUP_COLOR; };
+const userById = (uid) => USERS.find((u) => u.id === uid);
+const nameOf = (uid) => userById(uid)?.displayName || 'Someone';
+const userLink = (uid) => { const u = userById(uid); return u ? h('a', { href: `#/u/${encodeURIComponent(u.username)}` }, u.displayName) : 'Someone'; };
+const swatch = (uid) => h('span', { class: 'swatch', style: `background:${colorFor(uid)}` });
+const pctFmt = (g) => (g && g.pairs ? `${Math.round((g.correct / g.pairs) * 100)}%` : '—');
 const playerCache = {}; // pos -> players[]
 let dirty = false;      // unsaved ranking edits
 
@@ -40,6 +51,7 @@ const headshot = (p) => p && !p.custom
   ? h('img', { class: 'head', src: `https://sleepercdn.com/content/nfl/players/thumb/${encodeURIComponent(p.id)}.jpg`, alt: '', loading: 'lazy', onerror: (e) => e.target.classList.add('gone') })
   : h('span', { class: 'head fake' }, '👤');
 const playerName = (p, id) => (p ? p.name : `Unknown (${id})`);
+const plink = (p, id) => h('a', { class: 'plink', href: `#/p/${encodeURIComponent(id)}` }, playerName(p, id));
 const teamTag = (p) => h('span', { class: 'team' }, p?.team || '—');
 function posTabs(active, hrefFor) {
   return h('div', { class: 'tabs' }, POSITIONS.map((pos) =>
@@ -54,26 +66,7 @@ async function copyText(text) {
   catch { prompt('Copy this:', text); }
 }
 
-// ---------- consensus math ----------
-// Each friend's list counts. If you didn't rank someone, they count as (your list length + 1) for you.
-function computeBoard(entries) {
-  const lists = entries.filter((e) => e.list.length);
-  const all = new Set(lists.flatMap((e) => e.list));
-  const rows = [...all].map((id) => {
-    let sum = 0, count = 0; const ranks = {};
-    for (const e of lists) {
-      const i = e.list.indexOf(id);
-      const r = i >= 0 ? i + 1 : e.list.length + 1;
-      if (i >= 0) { ranks[e.userId] = i + 1; count++; }
-      sum += r;
-    }
-    const actual = Object.values(ranks);
-    return { id, avg: sum / lists.length, count, ranks, spread: actual.length > 1 ? Math.max(...actual) - Math.min(...actual) : 0 };
-  });
-  rows.sort((a, b) => a.avg - b.avg || b.count - a.count);
-  rows.forEach((r, i) => (r.rank = i + 1));
-  return { rows, lists, byId: Object.fromEntries(rows.map((r) => [r.id, r])) };
-}
+// ---------- consensus helpers (core math lives in consensus.js) ----------
 function hotTakes(board, players, limit = 6) {
   if (board.lists.length < 2) return [];
   const takes = [];
@@ -113,11 +106,17 @@ function renderNav() {
     nav.append(
       link('#/board/QB', 'The Board', 'board', 'Board'),
       link('#/rank/QB', 'My Rankings', 'rank', 'Rank'),
+      link('#/standings', 'Who Knows Ball', 'standings', 'Standings'),
+      link('#/recap', 'Weekly Recap', 'recap', 'Recap'),
       link('#/account', ME.displayName, 'account', '👤'),
     );
   } else nav.append(link('#/login', 'Log in', 'login'));
   const wb = document.getElementById('weekbar');
-  wb.textContent = STATE ? `${STATE.season} season · ${STATE.week ? `Week ${STATE.week}` : 'Offseason'} — rankings you save now count for this week` : '';
+  if (!STATE) { wb.textContent = ''; return; }
+  const lock = STATE.nextLock
+    ? ` · Week ${STATE.nextLock.week} grades lock ${new Date(STATE.nextLock.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+    : '';
+  wb.textContent = `${STATE.season} season · ${STATE.week ? `Week ${STATE.week}` : 'Offseason'}${lock}`;
 }
 
 // ---------- views ----------
@@ -155,6 +154,7 @@ async function viewRank(pos) {
   const byId = { ...known };
   for (const p of pool) byId[p.id] = p;
   let list = [...rankings[pos].list];
+  let tiers = new Set(rankings[pos].tiers || []); // indices where a new tier starts
   const saved = rankings[pos];
   dirty = false;
 
@@ -174,9 +174,20 @@ async function viewRank(pos) {
     if (j < 0 || j >= list.length) return;
     const [x] = list.splice(i, 1); list.splice(j, 0, x); markDirty(); drawList();
   }
+  function cleanTiers() { tiers = new Set([...tiers].filter((t) => t >= 1 && t < list.length)); }
+  function toggleTier(i) { tiers.has(i) ? tiers.delete(i) : tiers.add(i); markDirty(); drawList(); }
+  function removeAt(i) {
+    list.splice(i, 1);
+    tiers = new Set([...tiers].map((t) => (t > i ? t - 1 : t)));
+    cleanTiers(); markDirty(); drawList(); drawPool();
+  }
   function drawList() {
-    listEl.replaceChildren(...list.map((id, i) => {
+    cleanTiers();
+    listEl.replaceChildren(...list.flatMap((id, i) => {
       const p = byId[id];
+      const sep = tiers.has(i) && h('li', { class: 'tier-sep' },
+        h('span', {}, `Tier ${tierOf(i, [...tiers])}`),
+        h('button', { class: 'icon', title: 'Remove this tier break', 'aria-label': 'Remove tier break', onclick: () => toggleTier(i) }, '✕'));
       const li = h('li', { class: 'row', 'data-id': id },
         h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '⠿'),
         h('button', { class: 'num', title: 'Move to a specific spot', onclick: () => {
@@ -188,9 +199,10 @@ async function viewRank(pos) {
         h('span', { class: 'ctrls' },
           h('button', { class: 'icon', title: 'Up', 'aria-label': 'Move up', onclick: () => move(i, i - 1), disabled: i === 0 }, '▲'),
           h('button', { class: 'icon', title: 'Down', 'aria-label': 'Move down', onclick: () => move(i, i + 1), disabled: i === list.length - 1 }, '▼'),
-          h('button', { class: 'icon x', title: 'Remove', 'aria-label': 'Remove', onclick: () => { list.splice(i, 1); markDirty(); drawList(); drawPool(); } }, '✕')),
+          i > 0 && h('button', { class: 'icon tierbtn' + (tiers.has(i) ? ' on' : ''), title: 'Start a new tier at this player', 'aria-label': 'Toggle tier break', onclick: () => toggleTier(i) }, '✂'),
+          h('button', { class: 'icon x', title: 'Remove', 'aria-label': 'Remove', onclick: () => removeAt(i) }, '✕')),
       );
-      return li;
+      return sep ? [sep, li] : [li];
     }));
     if (!list.length) listEl.append(h('li', { class: 'empty muted' }, 'Tap players on the right to start your list. Best first.'));
     enableDrag(listEl, (from, to) => move(from, to));
@@ -207,7 +219,7 @@ async function viewRank(pos) {
   async function save() {
     try {
       saveBtn.disabled = true;
-      const r = await api('/api/rankings', { method: 'PUT', body: { pos, list } });
+      const r = await api('/api/rankings', { method: 'PUT', body: { pos, list, tiers: [...tiers] } });
       saved.period = r.period; dirty = false; drawStatus(); toast(`${pos} rankings saved for week ${r.period % 100} ✅`);
     } catch (e) { toast(e.message, true); } finally { saveBtn.disabled = false; }
   }
@@ -227,7 +239,7 @@ async function viewRank(pos) {
     } catch (ex) { toast(ex.message, true); }
   });
   const share = () => copyText(`My ${pos} rankings (${periodLabel(STATE.period)}):\n` +
-    list.map((id, i) => `${i + 1}. ${playerName(byId[id], id)}`).join('\n'));
+    list.map((id, i) => `${tiers.has(i) ? `— Tier ${tierOf(i, [...tiers])} —\n` : ''}${i + 1}. ${playerName(byId[id], id)}`).join('\n'));
 
   drawList(); drawPool(); drawStatus();
   return h('section', {},
@@ -239,7 +251,7 @@ async function viewRank(pos) {
         h('div', { class: 'card-head' }, h('div', {}, h('h2', {}, 'Your list'), status),
           h('div', { class: 'btns' }, h('button', { class: 'btn ghost', onclick: share, disabled: !list.length }, 'Copy'), saveBtn)),
         listEl,
-        list.length > 0 && h('p', { class: 'muted small' }, 'Drag ⠿, use the arrows, or tap a number to jump. Rank as many as you want (max 100).')),
+        list.length > 0 && h('p', { class: 'muted small' }, 'Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player. Rank as many as you want (max 100).')),
       h('div', { class: 'card' },
         h('h2', {}, 'Add players'),
         h('p', { class: 'muted small' }, 'Sorted by fantasy popularity. Search by name or team (e.g. "KC").'),
@@ -252,20 +264,20 @@ function enableDrag(listEl, onDrop) {
   listEl.querySelectorAll('.handle').forEach((handle) => {
     handle.addEventListener('pointerdown', (e) => {
       const li = handle.closest('li');
-      const items = [...listEl.children];
-      const from = items.indexOf(li);
+      const rows = () => [...listEl.querySelectorAll('li.row')];
+      const from = rows().indexOf(li);
       li.classList.add('dragging');
       handle.setPointerCapture(e.pointerId);
       e.preventDefault();
       const onMove = (ev) => {
-        const sibs = [...listEl.children].filter((x) => x !== li);
+        const sibs = rows().filter((x) => x !== li);
         const after = sibs.find((s) => ev.clientY < s.getBoundingClientRect().top + s.offsetHeight / 2);
         listEl.insertBefore(li, after || null);
       };
       const onUp = () => {
         handle.removeEventListener('pointermove', onMove);
         li.classList.remove('dragging');
-        const to = [...listEl.children].indexOf(li);
+        const to = rows().indexOf(li);
         if (to !== from) onDrop(from, to);
       };
       handle.addEventListener('pointermove', onMove);
@@ -317,26 +329,30 @@ async function viewBoard(pos, period) {
   const beefEl = (r) => h('div', { class: 'beef', title: `${r.spread} spots between highest and lowest` },
     h('div', { style: `width:${(r.spread / maxSpread) * 100}%` }));
   const rankEl = (r) => h('span', { class: 'rk' }, h('b', {}, r.rank), moveEl(r));
+  const tierBreaks = new Set(groupTierBreaks(board.rows, people));
+  const groupTier = (i) => tierOf(i, [...tierBreaks]);
 
   const table = h('table', { class: 'board' },
     h('thead', {}, h('tr', {},
       h('th', {}, '# Player'), h('th', { class: 'r', title: 'Average rank' }, 'Avg'),
       people.map((e) => h('th', { class: 'r person' }, h('a', { href: `#/u/${encodeURIComponent(e.username)}` }, e.displayName))),
       h('th', { title: 'How far apart the highest and lowest ranks are' }, 'Beef 🔥'))),
-    h('tbody', {}, board.rows.map((r) => {
+    h('tbody', {}, board.rows.flatMap((r, i) => {
       const p = players[r.id];
-      return h('tr', {},
-        h('td', { class: 'pl' }, h('div', { class: 'plin' }, rankEl(r), headshot(p), h('span', { class: 'name' }, playerName(p, r.id)), teamTag(p))),
+      const sep = tierBreaks.has(i) && h('tr', { class: 'tier-row' }, h('td', { colspan: people.length + 3 }, h('span', {}, `Group tier ${groupTier(i)}`)));
+      const tr = h('tr', {},
+        h('td', { class: 'pl' }, h('div', { class: 'plin' }, rankEl(r), headshot(p), h('span', { class: 'name' }, plink(p, r.id)), teamTag(p))),
         h('td', { class: 'r muted' }, r.avg.toFixed(1)),
         people.map((e) => { const c = cellOf(r, e); return h('td', { class: `r cell ${c.cls}`, title: c.title }, c.text); }),
         h('td', {}, beefEl(r)));
+      return sep ? [sep, tr] : [tr];
     })));
 
-  const stacked = h('ol', { class: 'mboard' }, board.rows.map((r) => {
+  const stacked = h('ol', { class: 'mboard' }, board.rows.map((r, i) => {
     const p = players[r.id];
-    return h('li', {},
+    return h('li', { class: tierBreaks.has(i) ? 'tier-start' : null, 'data-tier': tierBreaks.has(i) ? `Group tier ${groupTier(i)}` : null },
       h('div', { class: 'mtop' }, rankEl(r), headshot(p),
-        h('span', { class: 'name' }, playerName(p, r.id), ' ', teamTag(p)),
+        h('span', { class: 'name' }, plink(p, r.id), ' ', teamTag(p)),
         h('span', { class: 'mavg' }, h('small', {}, 'avg '), r.avg.toFixed(1))),
       h('div', { class: 'mchips' },
         people.map((e) => { const c = cellOf(r, e); return h('span', { class: `chip cell ${c.cls}`, title: c.title }, h('span', { class: 'who' }, e.displayName), h('b', {}, c.text)); }),
@@ -347,7 +363,7 @@ async function viewBoard(pos, period) {
   const takes = hotTakes(board, players);
   const takesCard = h('div', { class: 'card' }, h('h2', {}, '🌶️ Hottest takes'),
     takes.length ? h('ul', { class: 'takes' }, takes.map((t) => h('li', {},
-      h('b', {}, t.who.displayName), ` has `, h('b', {}, playerName(players[t.id], t.id)), ` at `,
+      h('b', {}, t.who.displayName), ` has `, h('b', {}, plink(players[t.id], t.id)), ` at `,
       h('span', { class: 'pill' }, `#${t.mine}`), ` — the group says `, h('span', { class: 'pill muted-pill' }, `#${t.cons}`),
       h('span', { class: t.diff > 0 ? 'tag hi' : 'tag lo' }, t.diff > 0 ? 'believer' : 'hater'))))
       : h('p', { class: 'muted' }, people.length < 2 ? 'Need at least two people to find hot takes.' : 'Everyone mostly agrees. Boring.'));
@@ -383,13 +399,17 @@ async function viewBoard(pos, period) {
             h('span', { class: 'muted small' }, `${people.length} ranker${people.length > 1 ? 's' : ''} · last update ${new Date(last).toLocaleString()}`)),
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
-          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.'),
-        h('div', { class: 'tablewrap' }, table), stacked),
+          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.',
+          tierBreaks.size ? ' Group tiers average everyone\'s ✂ tiers.' : ''),
+        h('div', { class: 'tablewrap boardwrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));
 }
 
 async function viewUser(username) {
-  const boards = await Promise.all(POSITIONS.map((p) => api(`/api/board?pos=${p}`)));
+  const [boards, standings] = await Promise.all([
+    Promise.all(POSITIONS.map((p) => api(`/api/board?pos=${p}`))),
+    api('/api/standings').catch(() => null),
+  ]);
   let who = null;
   const cols = boards.map((data) => {
     const board = computeBoard(data.current);
@@ -400,18 +420,20 @@ async function viewUser(username) {
       h('h2', {}, POS_NAMES[data.pos]),
       e && e.list.length ? [
         h('p', { class: 'muted small' }, `Saved ${periodLabel(e.period)}`),
-        h('ol', { class: 'ulist' }, e.list.map((id, i) => {
+        h('ol', { class: 'ulist' }, e.list.flatMap((id, i) => {
           const p = data.players[id];
           const cons = board.byId[id]?.rank;
           const d = cons ? cons - (i + 1) : 0;
           const was = prevE ? prevE.list.indexOf(id) : -1;
           const mv = prevE ? (was >= 0 ? was - i : null) : 0;
-          return h('li', {},
+          const sep = (e.tiers || []).includes(i) && h('li', { class: 'tier-sep' }, h('span', {}, `Tier ${tierOf(i, e.tiers)}`));
+          const li = h('li', {},
             h('span', { class: 'num' }, i + 1), headshot(p),
-            h('span', { class: 'name' }, playerName(p, id), ' ', teamTag(p)),
+            h('span', { class: 'name' }, plink(p, id), ' ', teamTag(p)),
             mv ? h('span', { class: mv > 0 ? 'up' : 'down', title: 'vs their previous week' }, mv > 0 ? `▲${mv}` : `▼${-mv}`)
               : mv === null ? h('span', { class: 'new' }, 'new') : null,
             Math.abs(d) >= 3 && h('span', { class: `tag ${d > 0 ? 'hi' : 'lo'}`, title: `Group has him #${cons}` }, `grp #${cons}`));
+          return sep ? [sep, li] : [li];
         })),
       ] : h('p', { class: 'muted' }, 'No rankings yet. Coward.'));
   });
@@ -419,7 +441,225 @@ async function viewUser(username) {
     h('div', { class: 'head-row' }, h('h1', {}, who ? `${who.displayName}'s takes` : `@${username}`),
       h('a', { class: 'btn ghost', href: '#/board/QB' }, '← Board')),
     h('p', { class: 'muted small' }, '“grp #” shows where the group has a player when this person is 3+ spots off. Arrows are changes since their previous save.'),
+    receiptsCard(standings, who?.userId ?? USERS.find((u) => u.username === username)?.id),
     h('div', { class: 'user-grid' }, cols));
+}
+function receiptsCard(standings, uid) {
+  const u = standings?.users.find((x) => x.userId === uid);
+  if (!u) return null;
+  return h('div', { class: 'card receipts-card' },
+    h('div', { class: 'card-head' }, h('h2', {}, '🧾 Season receipts'),
+      h('span', { class: 'muted small' }, `Accuracy ${pctFmt(u.total)} · takes ${u.record.w}–${u.record.l}`)),
+    h('div', { class: 'receipts-cols' },
+      h('div', {}, h('h3', {}, '✅ Best calls'), takeList(u.best, standings.players, false, 'No winning takes yet.')),
+      h('div', {}, h('h3', {}, '❌ Worst calls'), takeList(u.worst, standings.players, false, 'No losing takes yet. Suspicious.'))));
+}
+
+// ---------- receipts helpers ----------
+function takeLine(t, players, withWho = true) {
+  const p = players[t.id];
+  return h('li', { class: 'take ' + (t.right ? 'won' : 'lost') },
+    h('span', { class: 'verdict', 'aria-label': t.right ? 'Right' : 'Wrong' }, t.right ? '✅' : '❌'),
+    h('span', {},
+      withWho ? [h('b', {}, userLink(t.userId)), ' had '] : 'Had ',
+      h('b', {}, plink(p, t.id)), ' ', h('span', { class: 'pill' }, `${t.pos}${t.mine}`),
+      ' — group said ', h('span', { class: 'pill muted-pill' }, `${t.pos}${t.group}`),
+      ' → finished ', h('span', { class: 'pill ' + (t.right ? 'good' : 'bad') }, `${t.pos}${t.finish}`),
+      h('span', { class: 'muted small' }, ` · Wk ${t.week} · ${t.pts.toFixed(1)} pts`)));
+}
+function takeList(takes, players, withWho, empty) {
+  return takes.length ? h('ul', { class: 'takes receipts' }, takes.map((t) => takeLine(t, players, withWho))) : h('p', { class: 'muted small' }, empty);
+}
+const howGrading = (depth, scoring) => h('details', { class: 'how small muted' },
+  h('summary', {}, 'How grading works'),
+  h('p', {}, `Each week, your list is graded exactly as it stood at that week's first kickoff (edits after that count for the next week). `,
+    `Accuracy = the share of head-to-head matchups in your list where the player you ranked higher actually scored more ${scoring} points that week. `,
+    `Only players who played count, and only your top ${depth.QB} QBs/TEs and top ${depth.RB} RBs/WRs.`),
+  h('p', {}, `A "take" is a player you ranked 3+ spots away from the group. It's a win if your rank was closer to where he actually finished than the group's rank was.`));
+
+// ---------- standings ----------
+async function viewStandings() {
+  const d = await api('/api/standings');
+  const header = h('div', { class: 'head-row' },
+    h('div', {}, h('h1', {}, 'Who Knows Ball 🧠'), h('p', { class: 'muted small nomargin' }, `${d.season} season · graded every week against ${d.scoring} points`)));
+  if (!d.weeks.length) {
+    const nl = STATE.nextLock;
+    return h('section', {}, header, h('div', { class: 'card center pad' },
+      h('p', { class: 'big' }, '⏳'),
+      h('p', {}, 'No graded weeks yet.'),
+      h('p', { class: 'muted' }, nl ? `Whatever your lists look like at Week ${nl.week}'s first kickoff (${new Date(nl.at).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' })}) gets graded once those games finish.`
+        : 'Grading happens each week of the regular season.'),
+      h('a', { class: 'btn primary', href: '#/rank/QB' }, 'Lock in your rankings'),
+      howGrading(d.depth, d.scoring)));
+  }
+  const users = [...d.users].sort((a, b) => b.total.correct / b.total.pairs - a.total.correct / a.total.pairs);
+  const groupAcc = d.group.total.pairs ? d.group.total.correct / d.group.total.pairs : 0;
+  const row = (cells, cls) => h('tr', { class: cls }, cells);
+  const table = h('table', { class: 'board standings' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Ranker'), h('th', { class: 'r' }, 'Accuracy'),
+      POSITIONS.map((p) => h('th', { class: 'r hide-sm' }, p)), h('th', { class: 'r', title: 'Hot takes won–lost' }, 'Takes'), h('th', { class: 'r hide-sm' }, 'Best week'))),
+    h('tbody', {},
+      users.map((u, i) => row([
+        h('td', {}, h('div', { class: 'plin' }, h('span', { class: 'rk' }, h('b', {}, i + 1)), swatch(u.userId), userLink(u.userId),
+          i === 0 && users.length > 1 ? h('span', { class: 'tag hi' }, 'knows ball') : null,
+          i === users.length - 1 && users.length > 2 ? h('span', { class: 'tag lo' }, 'does not') : null)),
+        h('td', { class: 'r big-num' }, pctFmt(u.total),
+          h('span', { class: 'small ' + (u.total.correct / u.total.pairs >= groupAcc ? 'up' : 'down'), title: 'vs the group consensus' },
+            ` ${u.total.correct / u.total.pairs >= groupAcc ? '▲' : '▼'}${Math.abs(Math.round((u.total.correct / u.total.pairs - groupAcc) * 100))}`)),
+        POSITIONS.map((p) => h('td', { class: 'r muted hide-sm' }, pctFmt(u.perPos[p]))),
+        h('td', { class: 'r' }, `${u.record.w}–${u.record.l}`),
+        h('td', { class: 'r muted hide-sm' }, u.bestWeek ? `Wk ${u.bestWeek.week} · ${Math.round(u.bestWeek.acc * 100)}%` : '—'),
+      ])),
+      row([h('td', {}, h('div', { class: 'plin' }, h('span', { class: 'rk' }, ''), h('span', { class: 'swatch dashed', style: `border-color:${GROUP_COLOR}` }), h('i', {}, 'The Group (consensus)'))),
+        h('td', { class: 'r' }, pctFmt(d.group.total)), POSITIONS.map((p) => h('td', { class: 'r muted hide-sm' }, pctFmt(d.group.perPos[p]))),
+        h('td', { class: 'r muted' }, '—'), h('td', { class: 'r muted hide-sm' }, '—')], 'group-row')));
+
+  const chartCard = d.weeks.length >= 2 && h('div', { class: 'card' },
+    h('h2', {}, 'Accuracy by week'),
+    lineChart({
+      series: [...users.map((u) => ({ name: nameOf(u.userId), color: colorFor(u.userId), points: u.weekly.map((w) => ({ x: w.week, y: Math.round(w.acc * 100) })) })),
+        { name: 'Group', color: GROUP_COLOR, dashed: true, points: d.group.weekly.map((w) => ({ x: w.week, y: Math.round(w.acc * 100) })) }],
+      xs: d.weeks, xLabel: (x, long) => (long ? `Week ${x}` : `W${x}`), yFmt: (v) => `${v}%`, ariaLabel: 'Weekly ranking accuracy by person',
+    }));
+
+  return h('section', {}, header,
+    h('div', { class: 'card' }, h('div', { class: 'tablewrap flush' }, table),
+      h('p', { class: 'muted small' }, `▲▼ = points above/below the group consensus. ${d.weeks.length} week${d.weeks.length > 1 ? 's' : ''} graded.`),
+      howGrading(d.depth, d.scoring)),
+    chartCard,
+    h('div', { class: 'card' }, h('h2', {}, '🧾 Receipts'),
+      h('p', { class: 'muted small' }, 'Each person\'s best and worst hot takes of the season.'),
+      h('div', { class: 'receipts-grid' }, users.map((u) => h('div', { class: 'receipt-person' },
+        h('h3', {}, swatch(u.userId), userLink(u.userId), h('span', { class: 'muted small' }, ` ${u.record.w}–${u.record.l}`)),
+        takeList([...u.best.slice(0, 2), ...u.worst.slice(0, 2)], d.players, false, 'No graded takes yet.'))))));
+}
+
+// ---------- weekly recap ----------
+async function viewRecap(week) {
+  let d;
+  try { d = await api(`/api/recap${week ? `?week=${week}` : ''}`); }
+  catch (e) {
+    if (e.status !== 400) throw e;
+    return h('section', {}, h('h1', {}, 'Weekly Recap'), h('div', { class: 'card center pad' }, h('p', { class: 'big' }, '📭'), h('p', {}, 'No finished weeks yet. Check back after the games.')));
+  }
+  const P = d.players;
+  const weekSel = d.weeks.length > 1 && h('select', { onchange: (e) => (location.hash = `#/recap/${e.target.value}`) },
+    [...d.weeks].reverse().map((w) => h('option', { value: w, selected: w === d.week }, `Week ${w}`)));
+  const header = h('div', { class: 'head-row' },
+    h('div', {}, h('h1', {}, `Week ${d.week} Recap`), h('p', { class: 'muted small nomargin' }, `Lists as of kickoff ${new Date(d.lock).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${d.scoring}`)),
+    weekSel);
+  if (!d.rankers.length) {
+    return h('section', {}, header, h('div', { class: 'card center pad' }, h('p', { class: 'big' }, '🦗'), h('p', {}, `Nobody had rankings locked in for week ${d.week}.`)));
+  }
+  const acc = (g) => (g.pairs ? g.correct / g.pairs : 0);
+  const rankers = [...d.rankers].sort((a, b) => acc(b.total) - acc(a.total));
+  const takes = [...d.takes].sort((a, b) => b.heat - a.heat);
+  const bestCall = takes.find((t) => t.right), worstCall = takes.find((t) => !t.right);
+  const flip = [...d.flip].sort((a, b) => (b.moved + b.added + b.dropped) - (a.moved + a.added + a.dropped))[0];
+  const moves = Object.entries(d.movers).flatMap(([pos, ms]) => ms.map((m) => ({ ...m, pos, delta: m.from - m.to })));
+  const riser = moves.filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta)[0];
+  const faller = moves.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta)[0];
+
+  const award = (icon, title, body) => h('div', { class: 'card award' }, h('div', { class: 'award-icon', 'aria-hidden': 'true' }, icon), h('div', {}, h('div', { class: 'award-title' }, title), body));
+  const awards = h('div', { class: 'awards' },
+    award('🏆', 'Ranker of the week', h('div', {}, h('b', {}, userLink(rankers[0].userId)), ` · ${pctFmt(rankers[0].total)} correct`)),
+    rankers.length > 1 && award('🤡', 'Worst ranker', h('div', {}, h('b', {}, userLink(rankers.at(-1).userId)), ` · ${pctFmt(rankers.at(-1).total)} correct`)),
+    bestCall && award('🎯', 'Best call', h('div', {}, h('b', {}, userLink(bestCall.userId)), ' had ', plink(P[bestCall.id], bestCall.id), ` ${bestCall.pos}${bestCall.mine} (group ${bestCall.pos}${bestCall.group}) → finished ${bestCall.pos}${bestCall.finish}`)),
+    worstCall && award('💀', 'Worst call', h('div', {}, h('b', {}, userLink(worstCall.userId)), ' had ', plink(P[worstCall.id], worstCall.id), ` ${worstCall.pos}${worstCall.mine} (group ${worstCall.pos}${worstCall.group}) → finished ${worstCall.pos}${worstCall.finish}`)),
+    flip && flip.moved + flip.added + flip.dropped > 0 && award('🔄', 'Flip-flopper', h('div', {}, h('b', {}, userLink(flip.userId)), ` moved players ${flip.moved} spots total, added ${flip.added}, dropped ${flip.dropped} since last week`)),
+    riser && award('📈', 'Biggest riser (group)', h('div', {}, plink(P[riser.id], riser.id), ` ${riser.pos}${riser.from} → ${riser.pos}${riser.to}`)),
+    faller && award('📉', 'Biggest faller (group)', h('div', {}, plink(P[faller.id], faller.id), ` ${faller.pos}${faller.from} → ${faller.pos}${faller.to}`)));
+
+  const weekTable = h('table', { class: 'board standings' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Ranker'), h('th', { class: 'r' }, 'Accuracy'), POSITIONS.map((p) => h('th', { class: 'r hide-sm' }, p)))),
+    h('tbody', {},
+      rankers.map((r, i) => h('tr', {}, h('td', {}, h('div', { class: 'plin' }, h('span', { class: 'rk' }, h('b', {}, i + 1)), swatch(r.userId), userLink(r.userId))),
+        h('td', { class: 'r big-num' }, pctFmt(r.total)), POSITIONS.map((p) => h('td', { class: 'r muted hide-sm' }, pctFmt(r.perPos[p]))))),
+      h('tr', { class: 'group-row' }, h('td', {}, h('div', { class: 'plin' }, h('span', { class: 'rk' }), h('span', { class: 'swatch dashed', style: `border-color:${GROUP_COLOR}` }), h('i', {}, 'The Group'))),
+        h('td', { class: 'r' }, pctFmt(d.group)), POSITIONS.map(() => h('td', { class: 'hide-sm' })))));
+
+  const topCards = POSITIONS.map((pos) => h('div', { class: 'card' }, h('h2', {}, `Top ${pos}s`),
+    d.top[pos].length ? h('ol', { class: 'ulist' }, d.top[pos].map((t) => h('li', {},
+      h('span', { class: 'num' }, t.finish), headshot(P[t.id]),
+      h('span', { class: 'name' }, plink(P[t.id], t.id), h('span', { class: 'muted small' }, ` ${t.pts.toFixed(1)} pts`)),
+      h('span', { class: 'pill ' + (t.groupRank && Math.abs(t.groupRank - t.finish) <= 2 ? 'good' : t.groupRank ? '' : 'bad'), title: 'Where the group had him' },
+        t.groupRank ? `grp #${t.groupRank}` : 'unranked')))) : h('p', { class: 'muted small' }, 'No stats.')));
+
+  const who = h('select', { 'aria-label': 'Filter receipts by person' }, h('option', { value: '' }, 'Everyone'),
+    rankers.map((r) => h('option', { value: r.userId }, nameOf(r.userId))));
+  const feed = h('div');
+  let showAll = false;
+  const drawFeed = () => {
+    const f = Number(who.value) || null;
+    const mine = takes.filter((t) => !f || t.userId === f);
+    feed.replaceChildren(takeList(showAll ? mine : mine.slice(0, 8), P, true, 'No graded takes this week.'),
+      mine.length > 8 && h('button', { class: 'btn ghost wide', onclick: () => { showAll = !showAll; drawFeed(); } },
+        showAll ? 'Show fewer' : `Show all ${mine.length}`));
+  };
+  who.addEventListener('change', () => { showAll = false; drawFeed(); }); drawFeed();
+
+  return h('section', {}, header, awards,
+    h('div', { class: 'recap-grid' },
+      h('div', { class: 'card' }, h('h2', {}, 'This week\'s grades'), h('div', { class: 'tablewrap flush' }, weekTable)),
+      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, '🧾 Hits & misses'), who), feed)),
+    h('h2', { class: 'section-title' }, 'Who actually showed up'),
+    h('div', { class: 'user-grid' }, topCards));
+}
+
+// ---------- player page ----------
+function statLine(pos, l = {}) {
+  const n = (k) => Math.round(l[k] || 0);
+  if (pos === 'QB') return `${n('pass_cmp')}/${n('pass_att')}, ${n('pass_yd')} yds, ${n('pass_td')} TD, ${n('pass_int')} INT · ${n('rush_yd')} rush yds, ${n('rush_td')} TD`;
+  if (pos === 'RB') return `${n('rush_att')} car, ${n('rush_yd')} yds, ${n('rush_td')} TD · ${n('rec')}/${n('rec_tgt')} rec, ${n('rec_yd')} yds, ${n('rec_td')} TD`;
+  return `${n('rec')}/${n('rec_tgt')} rec, ${n('rec_yd')} yds, ${n('rec_td')} TD`;
+}
+async function viewPlayer(id) {
+  const d = await api(`/api/player?id=${encodeURIComponent(id)}`);
+  const p = d.player, sm = d.summary;
+  const tile = (label, value, sub) => h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value), sub && h('div', { class: 'tile-sub muted small' }, sub));
+  const played = d.weeks.filter((w) => w.played);
+
+  const bars = barChart({
+    bars: d.weeks.map((w) => ({ x: w.week, label: String(w.week), value: w.played ? Math.round(w.pts * 10) / 10 : null,
+      tip: w.played ? [{ name: 'Points', value: w.pts.toFixed(1) }, { name: 'Finish', value: `${p.pos}${w.finish}` }] : [{ name: 'Status', value: 'Did not play' }] })),
+    color: PALETTE[0], yFmt: (v) => String(Math.round(v)), title: (b) => `Week ${b.x}`, ariaLabel: `${p.name} fantasy points by week`,
+  });
+
+  // ranking history: group + everyone who ranked him
+  const xs = d.history.map((r) => r.period);
+  const uids = [...new Set(d.history.flatMap((r) => Object.keys(r.ranks).map(Number)))];
+  const allRanks = d.history.flatMap((r) => [r.group, ...Object.values(r.ranks)]).filter((v) => v != null);
+  const historyChart = xs.length && allRanks.length ? lineChart({
+    series: [{ name: 'Group', color: GROUP_COLOR, dashed: true, points: d.history.map((r) => ({ x: r.period, y: r.group })) },
+      ...uids.map((u) => ({ name: nameOf(u), color: colorFor(u), points: d.history.map((r) => ({ x: r.period, y: r.ranks[u] ?? null })) }))],
+    xs, xLabel: (x, long) => (long ? periodLabel(x) : `W${x % 100}`), yInvert: true, yDomain: [1, Math.max(3, ...allRanks)],
+    yFmt: (v) => `#${v}`, ariaLabel: `How everyone ranked ${p.name} over time`,
+  }) : h('p', { class: 'muted' }, 'Nobody has ranked him yet.');
+
+  const groupByWeek = Object.fromEntries(d.history.map((r) => [r.period % 100, r.group]));
+  const weekTable = h('table', { class: 'board' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Week'), h('th', { class: 'r' }, 'Pts'), h('th', { class: 'r' }, 'Finish'), h('th', { class: 'r' }, 'Group #'), h('th', { class: 'hide-sm' }, 'Line'))),
+    h('tbody', {}, [...d.weeks].reverse().map((w) => h('tr', {},
+      h('td', {}, `Wk ${w.week}`),
+      h('td', { class: 'r' }, w.played ? w.pts.toFixed(1) : '—'),
+      h('td', { class: 'r' }, w.played ? `${p.pos}${w.finish}` : 'DNP'),
+      h('td', { class: 'r muted' }, groupByWeek[w.week] ? `#${groupByWeek[w.week]}` : '—'),
+      h('td', { class: 'muted small hide-sm' }, w.played ? statLine(p.pos, w.line) : '')))));
+
+  return h('section', {},
+    h('div', { class: 'player-head' }, h('div', { class: 'big-head' }, headshot(p)),
+      h('div', {}, h('h1', {}, p.name), h('p', { class: 'muted nomargin' }, `${p.pos} · ${p.team || 'Free agent'} · ${d.season}`)),
+      h('a', { class: 'btn ghost', href: `#/board/${p.pos}` }, '← Board')),
+    h('div', { class: 'tiles' },
+      tile(`${d.scoring} points`, sm.total.toFixed(1)),
+      tile('Per game', sm.ppg.toFixed(1)),
+      tile('Games', String(sm.games)),
+      tile('Season finish', sm.seasonRank ? `${p.pos}${sm.seasonRank}` : '—')),
+    played.length > 0 && h('p', { class: 'muted small statline' }, 'Season: ', statLine(p.pos, sm.line)),
+    h('div', { class: 'player-grid' },
+      h('div', { class: 'card' }, h('h2', {}, 'Fantasy points by week'), played.length ? bars : h('p', { class: 'muted' }, 'No games played yet.')),
+      h('div', { class: 'card' }, h('h2', {}, 'How we ranked him'), h('p', { class: 'muted small' }, 'Higher on the chart = ranked better.'), historyChart)),
+    h('div', { class: 'card' }, h('h2', {}, 'Game log'), h('div', { class: 'tablewrap flush' }, weekTable)));
 }
 
 function viewAccount() {
@@ -458,6 +698,9 @@ async function route() {
     else if (view === 'rank') el = await viewRank(a);
     else if (view === 'u') el = await viewUser(decodeURIComponent(a || ''));
     else if (view === 'account') el = viewAccount();
+    else if (view === 'standings') el = await viewStandings();
+    else if (view === 'recap') el = await viewRecap(Number(a) || null);
+    else if (view === 'p') el = await viewPlayer(decodeURIComponent(a || ''));
     else el = await viewBoard(a, Number(b) || null);
     if (el) app.replaceChildren(el);
   } catch (e) {
@@ -475,6 +718,6 @@ window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); 
 
 async function boot() {
   const r = await api('/api/me');
-  ME = r.user; STATE = r.state; POSITIONS = r.positions; NEEDS_CODE = r.needsCode;
+  ME = r.user; STATE = r.state; POSITIONS = r.positions; NEEDS_CODE = r.needsCode; USERS = r.users || [];
 }
 boot().then(route).catch((e) => (document.getElementById('app').textContent = 'Could not reach the server: ' + e.message));
