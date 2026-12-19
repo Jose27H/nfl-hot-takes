@@ -107,12 +107,13 @@ function renderNav() {
   const nav = document.getElementById('nav');
   nav.replaceChildren();
   const route = location.hash.split('/')[1] || 'board';
-  const link = (href, label, key) => h('a', { href, class: route === key ? 'active' : '' }, label);
+  const link = (href, label, key, short) => h('a', { href, class: route === key ? 'active' : '' },
+    short ? [h('span', { class: 'long' }, label), h('span', { class: 'short' }, short)] : label);
   if (ME) {
     nav.append(
-      link('#/board/QB', 'The Board', 'board'),
-      link('#/rank/QB', 'My Rankings', 'rank'),
-      link('#/account', ME.displayName, 'account'),
+      link('#/board/QB', 'The Board', 'board', 'Board'),
+      link('#/rank/QB', 'My Rankings', 'rank', 'Rank'),
+      link('#/account', ME.displayName, 'account', '👤'),
     );
   } else nav.append(link('#/login', 'Log in', 'login'));
   const wb = document.getElementById('weekbar');
@@ -298,33 +299,49 @@ async function viewBoard(pos, period) {
       ME && h('a', { class: 'btn primary', href: `#/rank/${pos}` }, 'Be the first')));
   }
 
-  // ---- consensus table ----
+  // ---- consensus table (desktop) + stacked cards (phones) ----
   const maxSpread = Math.max(1, ...board.rows.map((r) => r.spread));
+  const moveEl = (r) => {
+    const pr = prev.byId[r.id];
+    const mv = data.prevPeriod && pr ? pr.rank - r.rank : null;
+    return mv ? h('span', { class: mv > 0 ? 'up' : 'down', title: `vs ${periodLabel(data.prevPeriod)}` }, mv > 0 ? `▲${mv}` : `▼${-mv}`)
+      : data.prevPeriod && !pr ? h('span', { class: 'new' }, 'new') : null;
+  };
+  const cellOf = (r, e) => {
+    const mine = r.ranks[e.userId];
+    if (!mine) return { cls: 'none', text: '—', title: 'Not ranked' };
+    const d = r.rank - mine; // positive = they like him more than the group
+    const cls = Math.abs(d) < 3 ? '' : d > 0 ? (d >= 8 ? 'hi2' : 'hi') : (d <= -8 ? 'lo2' : 'lo');
+    return { cls, text: mine, title: d ? `${Math.abs(d)} spots ${d > 0 ? 'higher' : 'lower'} than the group` : 'Same as the group' };
+  };
+  const beefEl = (r) => h('div', { class: 'beef', title: `${r.spread} spots between highest and lowest` },
+    h('div', { style: `width:${(r.spread / maxSpread) * 100}%` }));
+  const rankEl = (r) => h('span', { class: 'rk' }, h('b', {}, r.rank), moveEl(r));
+
   const table = h('table', { class: 'board' },
     h('thead', {}, h('tr', {},
-      h('th', { class: 'r' }, '#'), h('th', {}, 'Player'), h('th', { class: 'r', title: 'Average rank' }, 'Avg'),
+      h('th', {}, '# Player'), h('th', { class: 'r', title: 'Average rank' }, 'Avg'),
       people.map((e) => h('th', { class: 'r person' }, h('a', { href: `#/u/${encodeURIComponent(e.username)}` }, e.displayName))),
       h('th', { title: 'How far apart the highest and lowest ranks are' }, 'Beef 🔥'))),
     h('tbody', {}, board.rows.map((r) => {
       const p = players[r.id];
-      const pr = prev.byId[r.id];
-      const mv = data.prevPeriod && pr ? pr.rank - r.rank : null;
       return h('tr', {},
-        h('td', { class: 'r rank' }, r.rank,
-          mv ? h('span', { class: mv > 0 ? 'up' : 'down', title: `vs ${periodLabel(data.prevPeriod)}` }, mv > 0 ? `▲${mv}` : `▼${-mv}`)
-            : data.prevPeriod && !pr ? h('span', { class: 'new' }, 'new') : null),
-        h('td', { class: 'pl' }, h('div', { class: 'plin' }, headshot(p), h('span', { class: 'name' }, playerName(p, r.id)), teamTag(p))),
+        h('td', { class: 'pl' }, h('div', { class: 'plin' }, rankEl(r), headshot(p), h('span', { class: 'name' }, playerName(p, r.id)), teamTag(p))),
         h('td', { class: 'r muted' }, r.avg.toFixed(1)),
-        people.map((e) => {
-          const mine = r.ranks[e.userId];
-          if (!mine) return h('td', { class: 'r cell none', title: 'Not ranked' }, '—');
-          const d = r.rank - mine; // positive = they like him more than the group
-          const cls = Math.abs(d) < 3 ? '' : d > 0 ? (d >= 8 ? 'hi2' : 'hi') : (d <= -8 ? 'lo2' : 'lo');
-          return h('td', { class: `r cell ${cls}`, title: d ? `${Math.abs(d)} spots ${d > 0 ? 'higher' : 'lower'} than the group` : 'Same as the group' }, mine);
-        }),
-        h('td', {}, h('div', { class: 'beef', title: `${r.spread} spots between highest and lowest` },
-          h('div', { style: `width:${(r.spread / maxSpread) * 100}%` }))));
+        people.map((e) => { const c = cellOf(r, e); return h('td', { class: `r cell ${c.cls}`, title: c.title }, c.text); }),
+        h('td', {}, beefEl(r)));
     })));
+
+  const stacked = h('ol', { class: 'mboard' }, board.rows.map((r) => {
+    const p = players[r.id];
+    return h('li', {},
+      h('div', { class: 'mtop' }, rankEl(r), headshot(p),
+        h('span', { class: 'name' }, playerName(p, r.id), ' ', teamTag(p)),
+        h('span', { class: 'mavg' }, h('small', {}, 'avg '), r.avg.toFixed(1))),
+      h('div', { class: 'mchips' },
+        people.map((e) => { const c = cellOf(r, e); return h('span', { class: `chip cell ${c.cls}`, title: c.title }, h('span', { class: 'who' }, e.displayName), h('b', {}, c.text)); }),
+        r.spread > 0 && beefEl(r)));
+  }));
 
   // ---- hot takes ----
   const takes = hotTakes(board, players);
@@ -367,7 +384,7 @@ async function viewBoard(pos, period) {
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
           h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.'),
-        h('div', { class: 'tablewrap' }, table)),
+        h('div', { class: 'tablewrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));
 }
 
