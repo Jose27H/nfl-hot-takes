@@ -1,0 +1,9 @@
+{
+  "name": "nfl-hot-takes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rank NFL fantasy players with your friends and see who has the worst takes.",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" }
+}

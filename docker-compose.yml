@@ -1,0 +1,17 @@
+services:
+  nfl-rankings:
+    build: .
+    image: nfl-rankings:latest
+    container_name: nfl-rankings
+    restart: unless-stopped
+    environment:
+      # Set GROUP_CODE in Portainer's "Environment variables" section for the stack.
+      # Friends must enter it to sign up. Leave empty to allow anyone with the link.
+      GROUP_CODE: ${GROUP_CODE:-}
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    volumes:
+      - nfl-data:/data
+
+volumes:
+  nfl-data:
