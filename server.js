@@ -303,6 +303,44 @@ function allUsers() {
   return db.prepare('SELECT id, username, display_name AS displayName FROM users ORDER BY id').all();
 }
 
+// ---------- "has he played this season?" ----------
+// Only players with at least one game this season can be picked. The rule switches on once week 1
+// is in the books (so nobody's pool is empty before the season starts). Custom players are exempt.
+async function playedFilter() {
+  const s = await nflState();
+  if (lastCompletedWeek(s) < 1) return null;
+  const rows = db.prepare('SELECT DISTINCT player_id FROM stats WHERE season=?').all(s.season);
+  if (!rows.length) return null; // stats not loaded yet: don't empty everyone's pool
+  return { season: s.season, played: new Set(rows.map((r) => r.player_id)) };
+}
+const isCustom = (id) => !!db.prepare('SELECT custom FROM players WHERE id=?').get(id)?.custom;
+
+// Remove no-shows from everyone's *current* lists (past weeks keep what people actually had).
+async function scrubUnplayed() {
+  const f = await playedFilter();
+  if (!f) return;
+  const period = periodOf(await nflState());
+  const latest = db.prepare(`SELECT r.user_id, r.pos, r.list, r.tiers FROM rankings r
+    WHERE r.period = (SELECT MAX(period) FROM rankings r2 WHERE r2.user_id=r.user_id AND r2.pos=r.pos AND r2.period<=?)`).all(period);
+  for (const r of latest) {
+    const list = JSON.parse(r.list);
+    let tiers = JSON.parse(r.tiers);
+    const keep = [];
+    list.forEach((id) => {
+      if (f.played.has(id) || isCustom(id)) keep.push(id);
+      else tiers = tiers.map((t) => (t > keep.length ? t - 1 : t)); // shift tier lines up past the removed player
+    });
+    if (keep.length === list.length) continue;
+    tiers = normalizeTiers(tiers, keep.length);
+    const t = now();
+    db.prepare(`INSERT INTO rankings(user_id,period,pos,list,tiers,updated_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(user_id,period,pos) DO UPDATE SET list=excluded.list, tiers=excluded.tiers, updated_at=excluded.updated_at`)
+      .run(r.user_id, period, r.pos, JSON.stringify(keep), JSON.stringify(tiers), t);
+    db.prepare('INSERT INTO ranking_log(user_id,pos,list,tiers,saved_at) VALUES(?,?,?,?,?)').run(r.user_id, r.pos, JSON.stringify(keep), JSON.stringify(tiers), t);
+    console.log(`Removed ${list.length - keep.length} player(s) who haven't played from user ${r.user_id}'s ${r.pos} list.`);
+  }
+}
+
 // ---------- auth ----------
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -441,9 +479,11 @@ async function api(req, res, url) {
     case 'GET /api/players': {
       const pos = url.searchParams.get('pos');
       if (!POSITIONS.includes(pos)) throw new HttpError(400, 'Bad position');
+      const f = await playedFilter();
       const players = db.prepare(`SELECT id,name,pos,team,custom FROM players WHERE pos=? AND (team IS NOT NULL OR custom=1)
-        ORDER BY custom DESC, pop IS NULL, pop, name`).all(pos);
-      return send(res, 200, { players });
+        ORDER BY custom DESC, pop IS NULL, pop, name`).all(pos)
+        .filter((p) => !f || p.custom || f.played.has(p.id));
+      return send(res, 200, { players, playedOnly: !!f });
     }
     case 'POST /api/players': {
       requireUser(req);
@@ -479,6 +519,12 @@ async function api(req, res, url) {
       const list = [...new Set(b.list.map(String))];
       const check = db.prepare('SELECT pos FROM players WHERE id=?');
       for (const id of list) if (check.get(id)?.pos !== pos) throw new HttpError(400, `Unknown ${pos}: ${id}`);
+      const f = await playedFilter();
+      const noShow = f ? list.filter((id) => !f.played.has(id) && !isCustom(id)) : [];
+      if (noShow.length) {
+        const names = noShow.map((id) => db.prepare('SELECT name FROM players WHERE id=?').get(id).name);
+        throw new HttpError(400, `${names.join(', ')} ${names.length > 1 ? "haven't" : "hasn't"} played this season. Remove ${names.length > 1 ? 'them' : 'him'} to save.`);
+      }
       // tier breaks: indices where a new tier starts (1..len-1)
       const tiers = normalizeTiers(Array.isArray(b.tiers) ? b.tiers.slice(0, 30) : [], list.length);
       const period = periodOf(await nflState());
@@ -651,9 +697,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 db.prepare('DELETE FROM sessions WHERE expires_at<?').run(now());
-refreshPlayers().then(prefetchStats);
+refreshPlayers().then(prefetchStats).then(scrubUnplayed);
 setInterval(() => refreshPlayers(), 6 * 3600 * 1000).unref();
-setInterval(() => prefetchStats(), 3600 * 1000).unref();
+setInterval(() => prefetchStats().then(scrubUnplayed), 3600 * 1000).unref();
 server.listen(PORT, () => {
   console.log(`🏈 NFL Rankings running at http://localhost:${PORT}`);
   if (!GROUP_CODE) console.log('   (Tip: set GROUP_CODE=something so only your friends can sign up)');

@@ -71,7 +71,11 @@ function posTabs(active, hrefFor) {
     h('a', { href: hrefFor(pos), class: pos === active ? 'tab active' : 'tab' }, pos)));
 }
 async function getPlayers(pos) {
-  if (!playerCache[pos]) playerCache[pos] = (await api(`/api/players?pos=${pos}`)).players;
+  if (!playerCache[pos]) {
+    const r = await api(`/api/players?pos=${pos}`);
+    playerCache[pos] = r.players;
+    playerCache[pos + ':playedOnly'] = r.playedOnly;
+  }
   return playerCache[pos];
 }
 async function copyText(text) {
@@ -166,6 +170,7 @@ function viewLogin(mode = 'login') {
 async function viewRank(pos) {
   if (!POSITIONS.includes(pos)) pos = 'QB';
   const [{ rankings, players: known }, pool] = await Promise.all([api('/api/my-rankings'), getPlayers(pos)]);
+  const playedOnly = playerCache[pos + ':playedOnly'];
   const byId = { ...known };
   for (const p of pool) byId[p.id] = p;
   let list = [...rankings[pos].list];
@@ -278,7 +283,8 @@ async function viewRank(pos) {
         list.length > 0 && h('p', { class: 'muted small' }, `Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player — Elite holds ${ELITE_SIZE} max. Rank as many as you want (max 100).`)),
       h('div', { class: 'card' },
         h('h2', {}, 'Add players'),
-        h('p', { class: 'muted small' }, 'Sorted by fantasy popularity. Search by name or team (e.g. "KC").'),
+        h('p', { class: 'muted small' }, 'Sorted by fantasy popularity. Search by name or team (e.g. "KC").',
+          playedOnly ? ' Only players who have played this season.' : ''),
         search, poolEl, custom)),
   );
 }
