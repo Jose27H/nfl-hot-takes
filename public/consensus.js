@@ -40,15 +40,15 @@ export function gradeList(list, pts, depth) {
   return { correct, pairs };
 }
 
-// Tier 1 is "Elite" and holds at most this many players.
+// Tier 1 is "Elite": always exactly the top this-many players.
 export const ELITE_SIZE = 3;
 export const tierLabel = (n) => (n === 1 ? 'Elite' : `Tier ${n}`);
 
-// Valid, sorted tier breaks for a list of `len` players, with the Elite cap enforced:
-// if nobody drew a break inside the top 3, one is added after #3.
+// Valid, sorted tier breaks for a list of `len` players. Elite is always exactly the top 3:
+// breaks inside it are dropped and the line after #3 is always there.
 export function normalizeTiers(tiers, len) {
-  const set = new Set((tiers || []).map(Number).filter((t) => Number.isInteger(t) && t >= 1 && t < len));
-  if (len > ELITE_SIZE && ![...set].some((t) => t <= ELITE_SIZE)) set.add(ELITE_SIZE);
+  const set = new Set((tiers || []).map(Number).filter((t) => Number.isInteger(t) && t > ELITE_SIZE && t < len));
+  if (len > ELITE_SIZE) set.add(ELITE_SIZE);
   return [...set].sort((a, b) => a - b);
 }
 

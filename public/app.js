@@ -209,10 +209,10 @@ async function viewRank(pos) {
   function drawList() {
     cleanTiers();
     const shown = shownTiers();
-    const eliteCap = (i) => i === ELITE_SIZE && !shown.some((t) => t < ELITE_SIZE); // automatic break after #3
+    const eliteCap = (i) => i <= ELITE_SIZE; // Elite is fixed: always the top 3, line after #3 is automatic
     listEl.replaceChildren(...list.flatMap((id, i) => {
       const p = byId[id];
-      const sep = i === 0 ? h('li', { class: 'tier-sep' }, h('span', {}, `${tierLabel(1)} (max ${ELITE_SIZE})`))
+      const sep = i === 0 ? h('li', { class: 'tier-sep' }, h('span', {}, `${tierLabel(1)} (top ${ELITE_SIZE})`))
         : shown.includes(i) && h('li', { class: 'tier-sep' },
           h('span', {}, tierLabel(tierOf(i, shown))),
           eliteCap(i) ? null : h('button', { class: 'icon', title: 'Remove this tier break', 'aria-label': 'Remove tier break', onclick: () => { tiers.delete(i); markDirty(); drawList(); } }, '✕'));
@@ -228,7 +228,7 @@ async function viewRank(pos) {
           h('button', { class: 'icon', title: 'Up', 'aria-label': 'Move up', onclick: () => move(i, i - 1), disabled: i === 0 }, '▲'),
           h('button', { class: 'icon', title: 'Down', 'aria-label': 'Move down', onclick: () => move(i, i + 1), disabled: i === list.length - 1 }, '▼'),
           i > 0 && h('button', { class: 'icon tierbtn' + (shown.includes(i) ? ' on' : ''), disabled: eliteCap(i),
-            title: eliteCap(i) ? `Elite tops out at ${ELITE_SIZE} players` : 'Start a new tier at this player', 'aria-label': 'Toggle tier break', onclick: () => toggleTier(i) }, '✂'),
+            title: eliteCap(i) ? `Elite is always the top ${ELITE_SIZE}` : 'Start a new tier at this player', 'aria-label': 'Toggle tier break', onclick: () => toggleTier(i) }, '✂'),
           h('button', { class: 'icon x', title: 'Remove', 'aria-label': 'Remove', onclick: () => removeAt(i) }, '✕')),
       );
       return sep ? [sep, li] : [li];
@@ -280,7 +280,7 @@ async function viewRank(pos) {
         h('div', { class: 'card-head' }, h('div', {}, h('h2', {}, 'Your list'), status),
           h('div', { class: 'btns' }, h('button', { class: 'btn ghost', onclick: share, disabled: !list.length }, 'Copy'), saveBtn)),
         listEl,
-        list.length > 0 && h('p', { class: 'muted small' }, `Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player — Elite holds ${ELITE_SIZE} max. Rank as many as you want (max 100).`)),
+        list.length > 0 && h('p', { class: 'muted small' }, `Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player — Elite is always your top ${ELITE_SIZE}. Rank as many as you want (max 100).`)),
       h('div', { class: 'card' },
         h('h2', {}, 'Add players'),
         h('p', { class: 'muted small' }, 'Sorted by fantasy popularity. Search by name or team (e.g. "KC").',
@@ -433,7 +433,7 @@ async function viewBoard(pos, period) {
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
           h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.',
-          ` Group tiers average everyone's ✂ tiers; Elite is capped at ${ELITE_SIZE}.`),
+          ` Group tiers average everyone's ✂ tiers; Elite is always the top ${ELITE_SIZE}.`),
         h('div', { class: 'tablewrap boardwrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));
 }
