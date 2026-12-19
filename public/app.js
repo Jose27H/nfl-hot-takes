@@ -1,5 +1,5 @@
 // Hot Takes HQ — frontend. No framework, no build step.
-import { computeBoard, tierOf, groupTierBreaks, GRADE_DEPTH } from './consensus.js';
+import { computeBoard, tierOf, groupTierBreaks, normalizeTiers, tierLabel, ELITE_SIZE, GRADE_DEPTH } from './consensus.js';
 import { lineChart, barChart } from './charts.js';
 const POS_NAMES = { QB: 'Quarterbacks', RB: 'Running Backs', WR: 'Wide Receivers', TE: 'Tight Ends' };
 let ME = null, STATE = null, POSITIONS = ['QB', 'RB', 'WR', 'TE'], NEEDS_CODE = false, USERS = [];
@@ -194,6 +194,7 @@ async function viewRank(pos) {
     const [x] = list.splice(i, 1); list.splice(j, 0, x); markDirty(); drawList();
   }
   function cleanTiers() { tiers = new Set([...tiers].filter((t) => t >= 1 && t < list.length)); }
+  const shownTiers = () => normalizeTiers([...tiers], list.length); // explicit breaks + the Elite cap
   function toggleTier(i) { tiers.has(i) ? tiers.delete(i) : tiers.add(i); markDirty(); drawList(); }
   function removeAt(i) {
     list.splice(i, 1);
@@ -202,11 +203,14 @@ async function viewRank(pos) {
   }
   function drawList() {
     cleanTiers();
+    const shown = shownTiers();
+    const eliteCap = (i) => i === ELITE_SIZE && !shown.some((t) => t < ELITE_SIZE); // automatic break after #3
     listEl.replaceChildren(...list.flatMap((id, i) => {
       const p = byId[id];
-      const sep = tiers.has(i) && h('li', { class: 'tier-sep' },
-        h('span', {}, `Tier ${tierOf(i, [...tiers])}`),
-        h('button', { class: 'icon', title: 'Remove this tier break', 'aria-label': 'Remove tier break', onclick: () => toggleTier(i) }, '✕'));
+      const sep = i === 0 ? h('li', { class: 'tier-sep' }, h('span', {}, `${tierLabel(1)} (max ${ELITE_SIZE})`))
+        : shown.includes(i) && h('li', { class: 'tier-sep' },
+          h('span', {}, tierLabel(tierOf(i, shown))),
+          eliteCap(i) ? null : h('button', { class: 'icon', title: 'Remove this tier break', 'aria-label': 'Remove tier break', onclick: () => { tiers.delete(i); markDirty(); drawList(); } }, '✕'));
       const li = h('li', { class: 'row', 'data-id': id },
         h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '⠿'),
         h('button', { class: 'num', title: 'Move to a specific spot', onclick: () => {
@@ -218,7 +222,8 @@ async function viewRank(pos) {
         h('span', { class: 'ctrls' },
           h('button', { class: 'icon', title: 'Up', 'aria-label': 'Move up', onclick: () => move(i, i - 1), disabled: i === 0 }, '▲'),
           h('button', { class: 'icon', title: 'Down', 'aria-label': 'Move down', onclick: () => move(i, i + 1), disabled: i === list.length - 1 }, '▼'),
-          i > 0 && h('button', { class: 'icon tierbtn' + (tiers.has(i) ? ' on' : ''), title: 'Start a new tier at this player', 'aria-label': 'Toggle tier break', onclick: () => toggleTier(i) }, '✂'),
+          i > 0 && h('button', { class: 'icon tierbtn' + (shown.includes(i) ? ' on' : ''), disabled: eliteCap(i),
+            title: eliteCap(i) ? `Elite tops out at ${ELITE_SIZE} players` : 'Start a new tier at this player', 'aria-label': 'Toggle tier break', onclick: () => toggleTier(i) }, '✂'),
           h('button', { class: 'icon x', title: 'Remove', 'aria-label': 'Remove', onclick: () => removeAt(i) }, '✕')),
       );
       return sep ? [sep, li] : [li];
@@ -238,7 +243,7 @@ async function viewRank(pos) {
   async function save() {
     try {
       saveBtn.disabled = true;
-      const r = await api('/api/rankings', { method: 'PUT', body: { pos, list, tiers: [...tiers] } });
+      const r = await api('/api/rankings', { method: 'PUT', body: { pos, list, tiers: shownTiers() } });
       saved.period = r.period; dirty = false; drawStatus(); toast(`${pos} rankings saved for week ${r.period % 100} ✅`);
     } catch (e) { toast(e.message, true); } finally { saveBtn.disabled = false; }
   }
@@ -258,7 +263,7 @@ async function viewRank(pos) {
     } catch (ex) { toast(ex.message, true); }
   });
   const share = () => copyText(`My ${pos} rankings (${periodLabel(STATE.period)}):\n` +
-    list.map((id, i) => `${tiers.has(i) ? `— Tier ${tierOf(i, [...tiers])} —\n` : ''}${i + 1}. ${playerName(byId[id], id)}`).join('\n'));
+    list.map((id, i) => { const sh = shownTiers(); return `${i === 0 || sh.includes(i) ? `— ${tierLabel(tierOf(i, sh))} —\n` : ''}${i + 1}. ${playerName(byId[id], id)}`; }).join('\n'));
 
   drawList(); drawPool(); drawStatus();
   return h('section', {},
@@ -270,7 +275,7 @@ async function viewRank(pos) {
         h('div', { class: 'card-head' }, h('div', {}, h('h2', {}, 'Your list'), status),
           h('div', { class: 'btns' }, h('button', { class: 'btn ghost', onclick: share, disabled: !list.length }, 'Copy'), saveBtn)),
         listEl,
-        list.length > 0 && h('p', { class: 'muted small' }, 'Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player. Rank as many as you want (max 100).')),
+        list.length > 0 && h('p', { class: 'muted small' }, `Drag ⠿, use the arrows, or tap a number to jump. ✂ starts a new tier at that player — Elite holds ${ELITE_SIZE} max. Rank as many as you want (max 100).`)),
       h('div', { class: 'card' },
         h('h2', {}, 'Add players'),
         h('p', { class: 'muted small' }, 'Sorted by fantasy popularity. Search by name or team (e.g. "KC").'),
@@ -348,8 +353,9 @@ async function viewBoard(pos, period) {
   const beefEl = (r) => h('div', { class: 'beef', title: `${r.spread} spots between highest and lowest` },
     h('div', { style: `width:${(r.spread / maxSpread) * 100}%` }));
   const rankEl = (r) => h('span', { class: 'rk' }, h('b', {}, r.rank), moveEl(r));
-  const tierBreaks = new Set(groupTierBreaks(board.rows, people));
-  const groupTier = (i) => tierOf(i, [...tierBreaks]);
+  const groupBreaks = groupTierBreaks(board.rows, people);
+  const tierBreaks = new Set([0, ...groupBreaks]); // rows that get a tier header (0 = Elite)
+  const groupTier = (i) => tierOf(i, groupBreaks);
 
   const table = h('table', { class: 'board' },
     h('thead', {}, h('tr', {},
@@ -359,7 +365,7 @@ async function viewBoard(pos, period) {
       h('th', { title: 'How far apart the highest and lowest ranks are' }, 'Beef 🔥'))),
     h('tbody', {}, board.rows.flatMap((r, i) => {
       const p = players[r.id];
-      const sep = tierBreaks.has(i) && h('tr', { class: 'tier-row' }, h('td', { colspan: people.length + 3 }, h('span', {}, `Group tier ${groupTier(i)}`)));
+      const sep = tierBreaks.has(i) && h('tr', { class: 'tier-row' }, h('td', { colspan: people.length + 3 }, h('span', {}, `Group ${tierLabel(groupTier(i))}`)));
       const tr = h('tr', {},
         h('td', { class: 'pl' }, h('div', { class: 'plin' }, rankEl(r), headshot(p), h('span', { class: 'name' }, plink(p, r.id)), teamTag(p))),
         h('td', { class: 'r muted' }, r.avg.toFixed(1)),
@@ -370,7 +376,7 @@ async function viewBoard(pos, period) {
 
   const stacked = h('ol', { class: 'mboard' }, board.rows.map((r, i) => {
     const p = players[r.id];
-    return h('li', { class: tierBreaks.has(i) ? 'tier-start' : null, 'data-tier': tierBreaks.has(i) ? `Group tier ${groupTier(i)}` : null },
+    return h('li', { class: tierBreaks.has(i) ? 'tier-start' : null, 'data-tier': tierBreaks.has(i) ? `Group ${tierLabel(groupTier(i))}` : null },
       h('div', { class: 'mtop' }, rankEl(r), headshot(p),
         h('span', { class: 'name' }, plink(p, r.id), ' ', teamTag(p)),
         h('span', { class: 'mavg' }, h('small', {}, 'avg '), r.avg.toFixed(1))),
@@ -421,7 +427,7 @@ async function viewBoard(pos, period) {
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
           h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.',
-          tierBreaks.size ? ' Group tiers average everyone\'s ✂ tiers.' : ''),
+          ` Group tiers average everyone's ✂ tiers; Elite is capped at ${ELITE_SIZE}.`),
         h('div', { class: 'tablewrap boardwrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));
 }
@@ -447,7 +453,8 @@ async function viewUser(username) {
           const d = cons ? cons - (i + 1) : 0;
           const was = prevE ? prevE.list.indexOf(id) : -1;
           const mv = prevE ? (was >= 0 ? was - i : null) : 0;
-          const sep = (e.tiers || []).includes(i) && h('li', { class: 'tier-sep' }, h('span', {}, `Tier ${tierOf(i, e.tiers)}`));
+          const shown = normalizeTiers(e.tiers, e.list.length);
+          const sep = (i === 0 || shown.includes(i)) && h('li', { class: 'tier-sep' }, h('span', {}, tierLabel(tierOf(i, shown))));
           const li = h('li', {},
             h('span', { class: 'num' }, i + 1), headshot(p),
             h('span', { class: 'name' }, plink(p, id), ' ', teamTag(p)),

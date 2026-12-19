@@ -40,6 +40,18 @@ export function gradeList(list, pts, depth) {
   return { correct, pairs };
 }
 
+// Tier 1 is "Elite" and holds at most this many players.
+export const ELITE_SIZE = 3;
+export const tierLabel = (n) => (n === 1 ? 'Elite' : `Tier ${n}`);
+
+// Valid, sorted tier breaks for a list of `len` players, with the Elite cap enforced:
+// if nobody drew a break inside the top 3, one is added after #3.
+export function normalizeTiers(tiers, len) {
+  const set = new Set((tiers || []).map(Number).filter((t) => Number.isInteger(t) && t >= 1 && t < len));
+  if (len > ELITE_SIZE && ![...set].some((t) => t <= ELITE_SIZE)) set.add(ELITE_SIZE);
+  return [...set].sort((a, b) => a - b);
+}
+
 // Tier number (1-based) of each index in a list, given tier-break indices.
 export function tierOf(index, breaks) {
   let t = 1;
@@ -48,10 +60,10 @@ export function tierOf(index, breaks) {
 }
 
 // Group tiers: average each person's tier for a player (unranked = their last tier + 1).
-// Returns the indices in `rows` where a new group tier starts, or [] if nobody uses tiers.
+// Returns the indices in `rows` where a new group tier starts (Elite capped at ELITE_SIZE).
 export function groupTierBreaks(rows, entries) {
-  const users = entries.filter((e) => e.list.length && e.tiers && e.tiers.length);
-  if (!users.length) return [];
+  const users = entries.filter((e) => e.list.length).map((e) => ({ ...e, tiers: normalizeTiers(e.tiers, e.list.length) }));
+  if (!users.length) return normalizeTiers([], rows.length);
   const breaks = [];
   let maxTier = 1;
   rows.forEach((r, i) => {
@@ -64,5 +76,5 @@ export function groupTierBreaks(rows, entries) {
     if (i > 0 && t > maxTier) breaks.push(i);
     if (t > maxTier) maxTier = t;
   });
-  return breaks;
+  return normalizeTiers(breaks, rows.length);
 }

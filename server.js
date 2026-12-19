@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { computeBoard, gradeList, GRADE_DEPTH, TAKE_GAP } from './public/consensus.js';
+import { computeBoard, gradeList, normalizeTiers, GRADE_DEPTH, TAKE_GAP } from './public/consensus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -480,8 +480,7 @@ async function api(req, res, url) {
       const check = db.prepare('SELECT pos FROM players WHERE id=?');
       for (const id of list) if (check.get(id)?.pos !== pos) throw new HttpError(400, `Unknown ${pos}: ${id}`);
       // tier breaks: indices where a new tier starts (1..len-1)
-      const tiers = [...new Set((Array.isArray(b.tiers) ? b.tiers : []).map(Number)
-        .filter((t) => Number.isInteger(t) && t >= 1 && t < list.length))].sort((x, y) => x - y).slice(0, 30);
+      const tiers = normalizeTiers(Array.isArray(b.tiers) ? b.tiers.slice(0, 30) : [], list.length);
       const period = periodOf(await nflState());
       const t = now();
       db.prepare(`INSERT INTO rankings(user_id,period,pos,list,tiers,updated_at) VALUES(?,?,?,?,?,?)
