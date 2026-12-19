@@ -168,7 +168,11 @@ async function scheduleFor(season) {
     return cached ? JSON.parse(cached).firstDay : {};
   }
 }
+// One-off lock times. 2026 week 15: the site launched mid-week (after Thursday's game), so this
+// week locks before Saturday's games instead — Sat Dec 19, 11 AM ET. Every other week is normal.
+const LOCK_OVERRIDES = { '2026-15': Date.UTC(2026, 11, 19, 16) };
 async function lockAt(season, week) {
+  if (LOCK_OVERRIDES[`${season}-${week}`]) return LOCK_OVERRIDES[`${season}-${week}`];
   const day = (await scheduleFor(season))[week];
   if (day) {
     const [y, m, d] = day.split('-').map(Number);
