@@ -141,7 +141,8 @@ function viewLogin(mode = 'login') {
     try {
       await api(mode === 'login' ? '/api/login' : '/api/signup', { method: 'POST', body });
       await boot();
-      location.hash = mode === 'signup' ? '#/rank/QB' : '#/board/QB';
+      if (!ME) throw new Error("Logged in, but your browser didn't keep the login cookie. Open the site at its https:// address (not http://) and make sure cookies are allowed.");
+      go(mode === 'signup' ? '#/rank/QB' : '#/board/QB');
     } catch (ex) { err.textContent = ex.message; }
   });
   return form;
@@ -414,7 +415,7 @@ function viewAccount() {
       h('label', {}, 'New password', h('input', { name: 'newPassword', type: 'password', autocomplete: 'new-password', minlength: 6 }))),
     h('button', { class: 'btn primary wide', type: 'submit' }, 'Save'),
     h('button', { class: 'btn ghost wide', type: 'button', onclick: async () => {
-      await api('/api/logout', { method: 'POST', body: {} }); ME = null; location.hash = '#/login'; renderNav();
+      await api('/api/logout', { method: 'POST', body: {} }); ME = null; go('#/login');
     } }, 'Log out'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -425,6 +426,10 @@ function viewAccount() {
 }
 
 // ---------- router ----------
+// Navigate, and re-render even if we're already on that hash (no hashchange fires then).
+function go(hash) {
+  if (location.hash === hash) route(); else location.hash = hash;
+}
 async function route() {
   const [, view = 'board', a, b] = location.hash.split('/');
   const app = document.getElementById('app');
@@ -432,7 +437,7 @@ async function route() {
   try {
     let el;
     if (!ME && view !== 'signup') el = viewLogin('login');
-    else if (view === 'signup') el = ME ? (location.hash = '#/board/QB', null) : viewLogin('signup');
+    else if (view === 'signup') el = ME ? (go('#/board/QB'), null) : viewLogin('signup');
     else if (view === 'rank') el = await viewRank(a);
     else if (view === 'u') el = await viewUser(decodeURIComponent(a || ''));
     else if (view === 'account') el = viewAccount();
