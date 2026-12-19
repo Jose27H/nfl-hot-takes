@@ -11,6 +11,19 @@ const userById = (uid) => USERS.find((u) => u.id === uid);
 const nameOf = (uid) => userById(uid)?.displayName || 'Someone';
 const userLink = (uid) => { const u = userById(uid); return u ? h('a', { href: `#/u/${encodeURIComponent(u.username)}` }, u.displayName) : 'Someone'; };
 const swatch = (uid) => h('span', { class: 'swatch', style: `background:${colorFor(uid)}` });
+// The Analytics Department 📸 — a captioned polaroid for roasting whoever's losing.
+const ROAST_CAPTIONS = [
+  (n) => `Live look at ${n} doing their research`,
+  (n) => `${n}'s analytics department, hard at work`,
+  (n) => `Exclusive footage: ${n} checking the injury report`,
+  (n) => `${n} after seeing their grades`,
+];
+function roastPhoto(caption, extraClass = '') {
+  return h('figure', { class: 'polaroid ' + extraClass },
+    h('img', { src: '/img/analytics-dept.jpg', alt: 'The analytics department', loading: 'lazy' }),
+    h('figcaption', {}, caption));
+}
+const roastFor = (name, seed = 0) => ROAST_CAPTIONS[Math.abs(seed) % ROAST_CAPTIONS.length](name);
 const pctFmt = (g) => (g && g.pairs ? `${Math.round((g.correct / g.pairs) * 100)}%` : '—');
 const playerCache = {}; // pos -> players[]
 let dirty = false;      // unsaved ranking edits
@@ -135,6 +148,8 @@ function viewLogin(mode = 'login') {
       ? ['New here? ', h('a', { href: '#/signup' }, 'Make an account')]
       : ['Already have one? ', h('a', { href: '#/login' }, 'Log in')]),
   );
+  const wrap = h('div', { class: 'login-wrap' }, form,
+    roastPhoto('Hot Takes HQ Head of Analytics. He has seen your QB rankings.', 'login-polaroid'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
@@ -145,7 +160,7 @@ function viewLogin(mode = 'login') {
       go(mode === 'signup' ? '#/rank/QB' : '#/board/QB');
     } catch (ex) { err.textContent = ex.message; }
   });
-  return form;
+  return wrap;
 }
 
 async function viewRank(pos) {
@@ -167,7 +182,11 @@ async function viewRank(pos) {
   function markDirty() { dirty = true; drawStatus(); }
   function drawStatus() {
     status.textContent = dirty ? 'Unsaved changes'
-      : saved.period ? `Saved · ${periodLabel(saved.period)}${saved.period !== STATE.period ? ' (carried over — save to lock in this week)' : ''}` : 'Not ranked yet';
+      : saved.period
+        ? (saved.period !== STATE.period
+          ? `Carried over from week ${saved.period % 100} — it counts for week ${STATE.week} automatically. Edit & save anytime to change it.`
+          : `Saved · ${periodLabel(saved.period)}`)
+        : 'Not ranked yet';
     status.classList.toggle('warn', dirty);
   }
   function move(i, j) {
@@ -335,7 +354,8 @@ async function viewBoard(pos, period) {
   const table = h('table', { class: 'board' },
     h('thead', {}, h('tr', {},
       h('th', {}, '# Player'), h('th', { class: 'r', title: 'Average rank' }, 'Avg'),
-      people.map((e) => h('th', { class: 'r person' }, h('a', { href: `#/u/${encodeURIComponent(e.username)}` }, e.displayName))),
+      people.map((e) => h('th', { class: 'r person', title: e.period < data.period ? `Carried over from week ${e.period % 100}` : null },
+        h('a', { href: `#/u/${encodeURIComponent(e.username)}` }, e.displayName), e.period < data.period ? h('span', { class: 'carried' }, ' ↻') : null)),
       h('th', { title: 'How far apart the highest and lowest ranks are' }, 'Beef 🔥'))),
     h('tbody', {}, board.rows.flatMap((r, i) => {
       const p = players[r.id];
@@ -396,7 +416,8 @@ async function viewBoard(pos, period) {
       h('div', { class: 'card scroll' },
         h('div', { class: 'card-head' },
           h('div', {}, h('h2', {}, 'Group consensus'),
-            h('span', { class: 'muted small' }, `${people.length} ranker${people.length > 1 ? 's' : ''} · last update ${new Date(last).toLocaleString()}`)),
+            h('span', { class: 'muted small' }, `${people.length} ranker${people.length > 1 ? 's' : ''} · last update ${new Date(last).toLocaleString()}`,
+              people.some((e) => e.period < data.period) ? ' · ↻ = carried over from an earlier week' : '')),
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
           h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.',
@@ -419,7 +440,7 @@ async function viewUser(username) {
     return h('div', { class: 'card' },
       h('h2', {}, POS_NAMES[data.pos]),
       e && e.list.length ? [
-        h('p', { class: 'muted small' }, `Saved ${periodLabel(e.period)}`),
+        h('p', { class: 'muted small' }, e.period < data.period ? `Carried over from week ${e.period % 100} ↻` : `Saved ${periodLabel(e.period)}`),
         h('ol', { class: 'ulist' }, e.list.flatMap((id, i) => {
           const p = data.players[id];
           const cons = board.byId[id]?.rank;
@@ -526,6 +547,11 @@ async function viewStandings() {
     h('div', { class: 'card' }, h('div', { class: 'tablewrap flush' }, table),
       h('p', { class: 'muted small' }, `▲▼ = points above/below the group consensus. ${d.weeks.length} week${d.weeks.length > 1 ? 's' : ''} graded.`),
       howGrading(d.depth, d.scoring)),
+    users.length > 1 && h('div', { class: 'card film-room' },
+      roastPhoto(roastFor(nameOf(users.at(-1).userId), d.weeks.length)),
+      h('div', {}, h('h2', {}, '📸 The film room'),
+        h('p', {}, 'Dead last at ', h('b', {}, pctFmt(users.at(-1).total)), ' accuracy, ', userLink(users.at(-1).userId), ' has been spotted reviewing tape.'),
+        h('p', { class: 'muted small' }, 'This photo goes to whoever is in last place. Rank better to make it go away.'))),
     chartCard,
     h('div', { class: 'card' }, h('h2', {}, '🧾 Receipts'),
       h('p', { class: 'muted small' }, 'Each person\'s best and worst hot takes of the season.'),
@@ -563,7 +589,8 @@ async function viewRecap(week) {
   const award = (icon, title, body) => h('div', { class: 'card award' }, h('div', { class: 'award-icon', 'aria-hidden': 'true' }, icon), h('div', {}, h('div', { class: 'award-title' }, title), body));
   const awards = h('div', { class: 'awards' },
     award('🏆', 'Ranker of the week', h('div', {}, h('b', {}, userLink(rankers[0].userId)), ` · ${pctFmt(rankers[0].total)} correct`)),
-    rankers.length > 1 && award('🤡', 'Worst ranker', h('div', {}, h('b', {}, userLink(rankers.at(-1).userId)), ` · ${pctFmt(rankers.at(-1).total)} correct`)),
+    rankers.length > 1 && award('🤡', 'Worst ranker', h('div', {}, h('b', {}, userLink(rankers.at(-1).userId)), ` · ${pctFmt(rankers.at(-1).total)} correct`,
+      roastPhoto(roastFor(nameOf(rankers.at(-1).userId), d.week), 'small'))),
     bestCall && award('🎯', 'Best call', h('div', {}, h('b', {}, userLink(bestCall.userId)), ' had ', plink(P[bestCall.id], bestCall.id), ` ${bestCall.pos}${bestCall.mine} (group ${bestCall.pos}${bestCall.group}) → finished ${bestCall.pos}${bestCall.finish}`)),
     worstCall && award('💀', 'Worst call', h('div', {}, h('b', {}, userLink(worstCall.userId)), ' had ', plink(P[worstCall.id], worstCall.id), ` ${worstCall.pos}${worstCall.mine} (group ${worstCall.pos}${worstCall.group}) → finished ${worstCall.pos}${worstCall.finish}`)),
     flip && flip.moved + flip.added + flip.dropped > 0 && award('🔄', 'Flip-flopper', h('div', {}, h('b', {}, userLink(flip.userId)), ` moved players ${flip.moved} spots total, added ${flip.added}, dropped ${flip.dropped} since last week`)),

@@ -171,7 +171,7 @@ ol.pairs li { justify-content: flex-start; } ol.pairs li .pill { margin-left: au
 .receipts-cols h3 { margin-top: 0; }
 
 /* recap */
-.awards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.awards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .75rem; margin-bottom: 1rem; align-items: start; }
 .award { display: flex; gap: .75rem; align-items: flex-start; padding: .85rem 1rem; }
 .award-icon { font-size: 1.7rem; line-height: 1; }
 .award-title { font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: .2rem; }
@@ -207,6 +207,26 @@ ol.pairs li { justify-content: flex-start; } ol.pairs li .pill { margin-left: au
 .viz-tip-row { display: flex; align-items: center; gap: .4rem; }
 .viz-tip-name { flex: 1; color: var(--muted); }
 .viz-tip-val { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* carried-over marker */
+.carried { color: var(--muted); font-weight: 700; }
+
+/* the analytics department 📸 */
+.polaroid { margin: 0; background: #f4f1ea; padding: 8px 8px 0; border-radius: 3px; box-shadow: 0 10px 24px #000a; transform: rotate(-3deg); width: 200px; flex: none; }
+.polaroid img { display: block; width: 100%; aspect-ratio: 384 / 420; object-fit: cover; border-radius: 1px; }
+.polaroid figcaption { color: #1f2937; font: 600 .78rem/1.3 "Marker Felt", "Comic Sans MS", "Segoe Print", cursive; text-align: center; padding: .45rem .2rem .55rem; }
+.polaroid.small { width: 132px; margin-top: .7rem; transform: rotate(4deg); }
+.polaroid.small figcaption { font-size: .68rem; }
+.film-room { display: flex; gap: 1.5rem; align-items: center; margin-top: 1rem; }
+.film-room h2 { margin-bottom: .4rem; }
+.login-wrap { display: flex; justify-content: center; align-items: center; gap: 2.5rem; flex-wrap: wrap; }
+.login-wrap .auth { margin: 2rem 0; flex: 1 1 340px; max-width: 400px; }
+.login-polaroid { transform: rotate(5deg); }
+@media (max-width: 640px) {
+  .film-room { flex-direction: column; text-align: center; }
+  .login-wrap { gap: 1rem; }
+  .login-polaroid { width: 160px; margin-bottom: 1.5rem; }
+}
 
 .toast { visibility: hidden; position: fixed; bottom: 1.2rem; left: 50%; transform: translate(-50%, 150%); background: #0f2a1a; border: 1px solid var(--accent); padding: .6rem 1rem; border-radius: 12px; transition: transform .25s; z-index: 20; max-width: 90vw; }
 .toast.show { visibility: visible; transform: translate(-50%, 0); }

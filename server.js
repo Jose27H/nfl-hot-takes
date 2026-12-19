@@ -581,8 +581,10 @@ async function api(req, res, url) {
       const played = weeks.filter((w) => w.played);
       const total = played.reduce((a, w) => a + w.pts, 0);
       // ranking history: group consensus + each person, per saved week this season
-      const periods = db.prepare('SELECT DISTINCT period FROM rankings WHERE pos=? AND period>=? AND period<? ORDER BY period')
-        .all(player.pos, season * 100, (season + 1) * 100).map((r) => r.period);
+      // every week from the first save this season to now (weeks nobody saved still show carried-over lists)
+      const first = db.prepare('SELECT MIN(period) p FROM rankings WHERE pos=? AND period>=? AND period<?').get(player.pos, season * 100, (season + 1) * 100).p;
+      const periods = [];
+      if (first) for (let p = first; p <= Math.max(first, periodOf(s)); p++) periods.push(p);
       const history = periods.map((period) => {
         const entries = effectiveRankings(player.pos, period);
         const board = computeBoard(entries);

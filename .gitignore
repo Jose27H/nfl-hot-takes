@@ -1,3 +1,6 @@
 data/
 node_modules/
 .DS_Store
+IMG_*.png
+IMG_*.jpg
+IMG_*.HEIC
