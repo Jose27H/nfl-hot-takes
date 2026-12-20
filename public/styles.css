@@ -282,3 +282,25 @@ ol.pairs li { justify-content: flex-start; } ol.pairs li .pill { margin-left: au
   .head { width: 26px; height: 26px; }
   h1 { font-size: 1.3rem; }
 }
+
+/* compare */
+.compare-pick { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.compare-pick select { flex: 1; min-width: 140px; }
+.compare-pick .vs { font-weight: 900; color: var(--accent2); text-transform: uppercase; }
+.cmp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; margin-top: .5rem; }
+.cmp-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .5rem; }
+.cmp-head h2 { margin: 0; }
+.cmp-other { min-width: 2.6rem; text-align: center; border-radius: 6px; font-size: .8rem; font-weight: 700; padding: .05rem .3rem; }
+.cmp-list li { transition: background .1s; border-radius: 6px; }
+.cmp-list li.hl { background: #2563eb33; }
+.cmp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: .5rem 0; }
+.cmp-big { font-size: 1.6rem; font-weight: 800; }
+@media (max-width: 640px) {
+  .cmp-grid { gap: .5rem; }
+  .cmp-col { padding: .6rem; }
+  .cmp-col .head { display: none; }
+  .cmp-col .team { display: none; }
+  .cmp-col .name { font-size: .82rem; }
+  .cmp-stats { grid-template-columns: 1fr 1fr 1fr; gap: .4rem; }
+  .cmp-big { font-size: 1.2rem; }
+}

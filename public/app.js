@@ -123,6 +123,7 @@ function renderNav() {
     nav.append(
       link('#/board/QB', 'The Board', 'board', 'Board'),
       link('#/rank/QB', 'My Rankings', 'rank', 'Rank'),
+      link('#/compare/QB', 'Compare', 'compare', '⚔️'),
       link('#/standings', 'Who Knows Ball', 'standings', 'Standings'),
       link('#/recap', 'Weekly Recap', 'recap', 'Recap'),
       link('#/account', ME.displayName, 'account', '👤'),
@@ -722,13 +723,108 @@ function viewAccount() {
   return form;
 }
 
+// ---------- compare two people side by side ----------
+async function viewCompare(pos, aName, bName, period) {
+  if (!POSITIONS.includes(pos)) pos = 'QB';
+  const [data, { periods }] = await Promise.all([
+    api(`/api/board?pos=${pos}${period ? `&period=${period}` : ''}`),
+    api('/api/periods'),
+  ]);
+  const players = data.players;
+  const board = computeBoard(data.current);
+  const byName = Object.fromEntries(data.current.map((e) => [e.username, e]));
+  const ranked = data.current.slice().sort((x, y) => x.displayName.localeCompare(y.displayName));
+  // Defaults: me vs. the first other person with a list
+  if (!aName) aName = byName[ME.username] ? ME.username : ranked[0]?.username;
+  if (!bName) bName = ranked.find((e) => e.username !== aName)?.username;
+  const A = byName[aName], B = byName[bName];
+  const hashFor = (o = {}) => {
+    const x = { pos, a: aName, b: bName, period, ...o };
+    return `#/compare/${x.pos}/${encodeURIComponent(x.a || '')}/${encodeURIComponent(x.b || '')}${x.period ? '/' + x.period : ''}`;
+  };
+  const people = USERS.slice().sort((x, y) => x.displayName.localeCompare(y.displayName));
+  const picker = (val, key) => h('select', { onchange: (e) => (location.hash = hashFor({ [key]: e.target.value })) },
+    h('option', { value: '' }, 'Pick someone…'),
+    people.map((u) => h('option', { value: u.username, selected: u.username === val, disabled: !byName[u.username] },
+      u.displayName + (byName[u.username] ? '' : ' (no list)'))));
+  const weekSel = h('select', { onchange: (e) => (location.hash = hashFor({ period: Number(e.target.value) })) },
+    periods.map((p) => h('option', { value: p, selected: p === data.period }, periodLabel(p))));
+  const swap = h('button', { class: 'btn ghost', title: 'Swap sides', onclick: () => (location.hash = hashFor({ a: bName, b: aName })) }, '⇄');
+
+  const header = [
+    h('div', { class: 'head-row' }, h('h1', {}, 'Compare: ', POS_NAMES[pos]),
+      h('div', { class: 'row-gap' }, posTabs(pos, (p) => hashFor({ pos: p })), weekSel)),
+    h('div', { class: 'card compare-pick' }, picker(aName, 'a'), h('span', { class: 'vs' }, 'vs'), picker(bName, 'b'), swap),
+  ];
+  if (!A || !B || A === B) {
+    return h('section', {}, header, h('div', { class: 'card center pad' },
+      h('p', { class: 'big' }, '🥊'),
+      h('p', {}, ranked.length < 2 ? `Need at least two people with ${POS_NAMES[pos].toLowerCase()} rankings to compare.` : 'Pick two different people.')));
+  }
+
+  // Highlight the same player in both columns on hover
+  const highlight = (id, on) => document.querySelectorAll(`.cmp-list li[data-id="${CSS.escape(id)}"]`).forEach((el) => el.classList.toggle('hl', on));
+  const column = (me, other) => {
+    const shown = normalizeTiers(me.tiers, me.list.length);
+    return h('div', { class: 'card cmp-col' },
+      h('div', { class: 'cmp-head' }, h('span', { class: 'swatch', style: `background:${colorFor(me.userId)}` }),
+        h('h2', {}, h('a', { href: `#/u/${encodeURIComponent(me.username)}` }, me.displayName)),
+        me.period < data.period ? h('span', { class: 'carried', title: `Carried over from week ${me.period % 100}` }, ' ↻') : null),
+      h('ol', { class: 'ulist cmp-list' }, me.list.flatMap((id, i) => {
+        const p = players[id];
+        const j = other.list.indexOf(id);
+        const d = j < 0 ? null : j - i; // positive = this person likes him more
+        const cls = j < 0 ? 'none' : Math.abs(d) < 3 ? '' : d > 0 ? (d >= 8 ? 'hi2' : 'hi') : (d <= -8 ? 'lo2' : 'lo');
+        const sep = (i === 0 || shown.includes(i)) && h('li', { class: 'tier-sep' }, h('span', {}, tierLabel(tierOf(i, shown))));
+        const li = h('li', { 'data-id': id, onmouseenter: () => highlight(id, true), onmouseleave: () => highlight(id, false) },
+          h('span', { class: 'num' }, i + 1), headshot(p),
+          h('span', { class: 'name' }, plink(p, id), ' ', teamTag(p)),
+          h('span', { class: `cell cmp-other ${cls}`, title: j < 0 ? `${other.displayName} didn't rank him` : `${other.displayName} has him #${j + 1}` },
+            j < 0 ? '—' : `#${j + 1}`));
+        return sep ? [sep, li] : [li];
+      })));
+  };
+
+  // Summary: agreement + biggest splits
+  const d = distance(A, B);
+  const all = new Set([...A.list, ...B.list]);
+  const splits = [...all].map((id) => {
+    const ra = A.list.indexOf(id), rb = B.list.indexOf(id);
+    return { id, ra: ra < 0 ? null : ra + 1, rb: rb < 0 ? null : rb + 1,
+      gap: Math.abs((ra < 0 ? A.list.length : ra) - (rb < 0 ? B.list.length : rb)) };
+  }).filter((x) => x.gap >= 3).sort((x, y) => y.gap - x.gap).slice(0, 8);
+  const sameTop5 = A.list.slice(0, 5).filter((id) => B.list.slice(0, 5).includes(id)).length;
+  const exact = A.list.filter((id, i) => B.list[i] === id).length;
+  const verdict = d == null ? '' : d < 2 ? 'Same brain. Suspicious.' : d < 4 ? 'Mostly agree.' : d < 7 ? 'Some beef here.' : 'Do not let these two talk about football.';
+  const summary = h('div', { class: 'card' }, h('h2', {}, '🥊 Head to head'),
+    h('div', { class: 'cmp-stats' },
+      h('div', {}, h('div', { class: 'tile-label' }, 'Avg spots apart'), h('div', { class: 'cmp-big' }, d == null ? '—' : d.toFixed(1)), h('div', { class: 'muted small' }, verdict)),
+      h('div', {}, h('div', { class: 'tile-label' }, 'Shared top 5'), h('div', { class: 'cmp-big' }, `${sameTop5}/5`)),
+      h('div', {}, h('div', { class: 'tile-label' }, 'Exact same spot'), h('div', { class: 'cmp-big' }, exact))),
+    h('h3', {}, 'Biggest disagreements'),
+    splits.length ? h('ul', { class: 'takes' }, splits.map((x) => h('li', {},
+      h('b', {}, plink(players[x.id], x.id)), ': ',
+      A.displayName, ' ', h('span', { class: 'pill' }, x.ra ? `#${x.ra}` : '—'), ' vs ',
+      B.displayName, ' ', h('span', { class: 'pill' }, x.rb ? `#${x.rb}` : '—'))))
+      : h('p', { class: 'muted' }, 'Nobody is 3+ spots apart on anyone. Boring.'));
+
+  const share = () => copyText(`${A.displayName} vs ${B.displayName}: ${pos} (${periodLabel(data.period)})\n` +
+    Array.from({ length: Math.min(12, Math.max(A.list.length, B.list.length)) }, (_, i) =>
+      `${i + 1}. ${A.list[i] ? playerName(players[A.list[i]], A.list[i]) : '—'}  |  ${B.list[i] ? playerName(players[B.list[i]], B.list[i]) : '—'}`).join('\n'));
+
+  return h('section', {}, header, summary,
+    h('p', { class: 'muted small legend' }, 'Next to each player is where the other person has him: ',
+      h('span', { class: 'cell hi' }, 'green'), ' = this side likes him 3+ spots more, ', h('span', { class: 'cell lo' }, 'red'), ' = 3+ spots less. ',
+      h('button', { class: 'btn ghost', onclick: share }, 'Copy side-by-side')),
+    h('div', { class: 'cmp-grid' }, column(A, B), column(B, A)));
+}
 // ---------- router ----------
 // Navigate, and re-render even if we're already on that hash (no hashchange fires then).
 function go(hash) {
   if (location.hash === hash) route(); else location.hash = hash;
 }
 async function route() {
-  const [, view = 'board', a, b] = location.hash.split('/');
+  const [, view = 'board', a, b, c, d] = location.hash.split('/');
   const app = document.getElementById('app');
   renderNav();
   try {
@@ -736,6 +832,7 @@ async function route() {
     if (!ME && view !== 'signup') el = viewLogin('login');
     else if (view === 'signup') el = ME ? (go('#/board/QB'), null) : viewLogin('signup');
     else if (view === 'rank') el = await viewRank(a);
+    else if (view === 'compare') el = await viewCompare(a, decodeURIComponent(b || ''), decodeURIComponent(c || ''), Number(d) || null);
     else if (view === 'u') el = await viewUser(decodeURIComponent(a || ''));
     else if (view === 'account') el = viewAccount();
     else if (view === 'standings') el = await viewStandings();
