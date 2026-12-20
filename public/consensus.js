@@ -6,7 +6,8 @@ export const GRADE_DEPTH = { QB: 12, RB: 24, WR: 24, TE: 12 };
 export const TAKE_GAP = 3;
 
 // entries: [{ userId, list: [playerId...] }]
-// Consensus = average rank; a player you left off counts as (your list length + 1) for you.
+// Consensus = average rank among the people who ranked the player. Leaving a player off your list
+// doesn't drag him down. Ties go to the player more people ranked.
 export function computeBoard(entries) {
   const lists = entries.filter((e) => e.list.length);
   const all = new Set(lists.flatMap((e) => e.list));
@@ -14,11 +15,10 @@ export function computeBoard(entries) {
     let sum = 0, count = 0; const ranks = {};
     for (const e of lists) {
       const i = e.list.indexOf(id);
-      if (i >= 0) { ranks[e.userId] = i + 1; count++; }
-      sum += i >= 0 ? i + 1 : e.list.length + 1;
+      if (i >= 0) { ranks[e.userId] = i + 1; sum += i + 1; count++; }
     }
     const actual = Object.values(ranks);
-    return { id, avg: sum / lists.length, count, ranks, spread: actual.length > 1 ? Math.max(...actual) - Math.min(...actual) : 0 };
+    return { id, avg: sum / count, count, ranks, spread: actual.length > 1 ? Math.max(...actual) - Math.min(...actual) : 0 };
   });
   rows.sort((a, b) => a.avg - b.avg || b.count - a.count || (a.id < b.id ? -1 : 1));
   rows.forEach((r, i) => (r.rank = i + 1));
@@ -59,7 +59,7 @@ export function tierOf(index, breaks) {
   return t;
 }
 
-// Group tiers: average each person's tier for a player (unranked = their last tier + 1).
+// Group tiers: average the tier each person put a player in, among the people who ranked him.
 // Returns the indices in `rows` where a new group tier starts (Elite capped at ELITE_SIZE).
 export function groupTierBreaks(rows, entries) {
   const users = entries.filter((e) => e.list.length).map((e) => ({ ...e, tiers: normalizeTiers(e.tiers, e.list.length) }));
@@ -67,12 +67,12 @@ export function groupTierBreaks(rows, entries) {
   const breaks = [];
   let maxTier = 1;
   rows.forEach((r, i) => {
-    let sum = 0;
+    let sum = 0, count = 0;
     for (const e of users) {
       const idx = e.list.indexOf(r.id);
-      sum += idx >= 0 ? tierOf(idx, e.tiers) : e.tiers.length + 2;
+      if (idx >= 0) { sum += tierOf(idx, e.tiers); count++; }
     }
-    const t = Math.round(sum / users.length);
+    const t = count ? Math.round(sum / count) : maxTier;
     if (i > 0 && t > maxTier) breaks.push(i);
     if (t > maxTier) maxTier = t;
   });

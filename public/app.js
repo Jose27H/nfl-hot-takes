@@ -433,7 +433,7 @@ async function viewBoard(pos, period) {
               people.some((e) => e.period < data.period) ? ' · ↻ = carried over from an earlier week' : '')),
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
-          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. Unranked players count as last+1.',
+          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. A player\'s average only counts the people who ranked him.',
           ` Group tiers average everyone's ✂ tiers; Elite is always the top ${ELITE_SIZE}.`),
         h('div', { class: 'tablewrap boardwrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));
