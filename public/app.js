@@ -89,8 +89,8 @@ function hotTakes(board, players, limit = 6) {
   const takes = [];
   for (const e of board.lists) {
     e.list.forEach((id, i) => {
-      const mine = i + 1, cons = board.byId[id].rank, diff = cons - mine;
-      if (Math.abs(diff) < 3) return;
+      const mine = i + 1, cons = board.byId[id]?.rank, diff = cons - mine;
+      if (!cons || Math.abs(diff) < 3) return;
       takes.push({ who: e, id, mine, cons, diff, heat: Math.abs(diff) / Math.sqrt(Math.min(mine, cons)) });
     });
   }
@@ -433,7 +433,7 @@ async function viewBoard(pos, period) {
               people.some((e) => e.period < data.period) ? ' · ↻ = carried over from an earlier week' : '')),
           h('button', { class: 'btn ghost', onclick: shareCons }, 'Copy top 15')),
         h('div', { class: 'legend small muted' },
-          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. A player\'s average only counts the people who ranked him.',
+          h('span', { class: 'cell hi' }, 'higher'), ' / ', h('span', { class: 'cell lo' }, 'lower'), ' than the group by 3+ spots. A player\'s average only counts the people who ranked him, and he needs 2 people to rank him to make the board.',
           ` Group tiers average everyone's ✂ tiers; Elite is always the top ${ELITE_SIZE}.`),
         h('div', { class: 'tablewrap boardwrap' }, table), stacked),
       h('div', { class: 'side' }, takesCard, agreeCard)));

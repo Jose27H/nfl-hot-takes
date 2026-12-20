@@ -280,8 +280,8 @@ async function gradeWeek(season, week) {
       (out.perUser[e.userId] ||= {})[pos] = gradeList(e.list, pts, GRADE_DEPTH[pos]);
       if (entries.length < 2) continue;
       e.list.forEach((id, i) => {
-        const mine = i + 1, grp = board.byId[id].rank, fin = finish[id];
-        if (!fin || Math.abs(mine - grp) < TAKE_GAP || Math.min(mine, grp) > GRADE_DEPTH[pos]) return;
+        const mine = i + 1, grp = board.byId[id]?.rank, fin = finish[id];
+        if (!fin || !grp || Math.abs(mine - grp) < TAKE_GAP || Math.min(mine, grp) > GRADE_DEPTH[pos]) return;
         const margin = Math.abs(grp - fin) - Math.abs(mine - fin);
         if (margin === 0) return;
         out.takes.push({ userId: e.userId, pos, id, mine, group: grp, finish: fin, pts: pts[id], right: margin > 0, margin,

@@ -8,9 +8,12 @@ export const TAKE_GAP = 3;
 // entries: [{ userId, list: [playerId...] }]
 // Consensus = average rank among the people who ranked the player. Leaving a player off your list
 // doesn't drag him down. Ties go to the player more people ranked.
+// A player needs MIN_RANKERS people to rank him before he makes the board (fewer if fewer people have lists).
+export const MIN_RANKERS = 2;
 export function computeBoard(entries) {
   const lists = entries.filter((e) => e.list.length);
   const all = new Set(lists.flatMap((e) => e.list));
+  const need = Math.min(MIN_RANKERS, lists.length);
   const rows = [...all].map((id) => {
     let sum = 0, count = 0; const ranks = {};
     for (const e of lists) {
@@ -19,7 +22,7 @@ export function computeBoard(entries) {
     }
     const actual = Object.values(ranks);
     return { id, avg: sum / count, count, ranks, spread: actual.length > 1 ? Math.max(...actual) - Math.min(...actual) : 0 };
-  });
+  }).filter((r) => r.count >= need);
   rows.sort((a, b) => a.avg - b.avg || b.count - a.count || (a.id < b.id ? -1 : 1));
   rows.forEach((r, i) => (r.rank = i + 1));
   return { rows, lists, byId: Object.fromEntries(rows.map((r) => [r.id, r])) };
