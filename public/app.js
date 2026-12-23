@@ -192,6 +192,20 @@ function renderNav() {
   wb.textContent = `${STATE.season} season · ${STATE.week ? `Week ${STATE.week}` : 'Offseason'}${lock}`;
 }
 
+// Sign-up: pick your team's colors (previews live; Bills by default)
+function signupTeamPicker() {
+  const input = h('input', { type: 'hidden', name: 'theme', value: DEFAULT_TEAM });
+  const label = h('b', {});
+  const show = (abbr) => (label.textContent = `${TEAMS[abbr].emoji} ${TEAMS[abbr].name.split(' ').pop()}`);
+  const grid = teamGrid(DEFAULT_TEAM, (abbr) => { input.value = abbr; grid.set(abbr); applyTheme(abbr); show(abbr); buzz(12); });
+  show(DEFAULT_TEAM);
+  applyTheme(DEFAULT_TEAM);
+  return h('details', { class: 'team-details' },
+    h('summary', {}, h('span', {}, 'Team colors: ', label), h('span', { class: 'muted small' }, 'tap to change')),
+    h('p', { class: 'muted small' }, 'The whole site shows in your team\'s colors. You can change it later.'),
+    grid.el, input);
+}
+
 // ---------- views ----------
 function viewLogin(mode = 'login') {
   const err = h('p', { class: 'error' });
@@ -203,6 +217,7 @@ function viewLogin(mode = 'login') {
       h('span', { class: 'muted small' }, 'Everyone sees this. Your username stays private.')),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', required: true, minlength: mode === 'signup' ? 6 : null })),
     mode === 'signup' && NEEDS_CODE && h('label', {}, 'Group code', h('input', { name: 'code', required: true, placeholder: 'Ask whoever set this up' })),
+    mode === 'signup' && signupTeamPicker(),
     err,
     h('button', { class: 'btn primary wide', type: 'submit' }, mode === 'login' ? 'Log in' : 'Create account'),
     h('p', { class: 'muted center' }, mode === 'login'
@@ -892,32 +907,38 @@ function viewAccount() {
   return h('div', { class: 'account-wrap' }, form, themePicker());
 }
 
-// Pick your team: the whole site re-tints right away (only you see your theme)
-function themePicker() {
-  let current = ME.theme || DEFAULT_TEAM;
+// A grid of all 32 teams' colors. onPick(abbr) is called when one is tapped.
+function teamGrid(current, onPick) {
   const grid = h('div', { class: 'team-grid' });
   const draw = () => grid.replaceChildren(...Object.entries(TEAMS)
     .sort(([, a], [, b]) => a.name.localeCompare(b.name))
     .map(([abbr, t]) => {
       const pal = paletteFor(abbr);
       return h('button', { type: 'button', class: 'team-pick' + (abbr === current ? ' on' : ''), 'aria-pressed': String(abbr === current),
-        style: `--p1:${pal['--accent']};--p2:${pal['--team-2']};--pd:${pal['--card']}`, onclick: () => choose(abbr) },
+        style: `--p1:${pal['--accent']};--p2:${pal['--team-2']};--pd:${pal['--card']}`, onclick: () => onPick(abbr) },
         h('span', { class: 'team-sw' }, h('i', {}), h('i', {})),
         h('span', { class: 'team-nm' }, t.name.split(' ').pop()),
         h('span', { class: 'team-ab' }, abbr));
     }));
-  async function choose(abbr) {
-    if (abbr === current) return;
-    const before = current;
-    current = abbr; applyTheme(abbr); draw(); buzz(12);
-    try { await api('/api/account', { method: 'POST', body: { theme: abbr } }); ME.theme = abbr; toast(`${TEAMS[abbr].emoji} ${TEAMS[abbr].name} colors on`); }
-    catch (ex) { current = before; applyTheme(before); draw(); toast(ex.message, true); }
-  }
   draw();
-  return h('div', { class: 'card team-card' },
+  return { el: grid, set(abbr) { current = abbr; draw(); } };
+}
+
+// Pick your team: the whole site re-tints right away (only you see your theme)
+function themePicker() {
+  let current = ME.theme || DEFAULT_TEAM;
+  const grid = teamGrid(current, choose);
+  async function choose(abbr) {
+    if (abbr === current && ME.theme) return;
+    const before = current;
+    current = abbr; applyTheme(abbr); grid.set(abbr); buzz(12);
+    try { await api('/api/account', { method: 'POST', body: { theme: abbr } }); ME.theme = abbr; toast(`${TEAMS[abbr].emoji} ${TEAMS[abbr].name} colors on`); }
+    catch (ex) { current = before; applyTheme(before); grid.set(before); toast(ex.message, true); }
+  }
+  return h('div', { class: 'card team-card', id: 'team-colors' },
     h('h2', {}, '🎨 Your team colors'),
     h('p', { class: 'muted small' }, 'Re-tints the whole site for you. Everyone else keeps their own.'),
-    grid);
+    grid.el);
 }
 
 // ---------- compare two people side by side ----------
@@ -1041,7 +1062,19 @@ async function route() {
     const nudge = exposed && view !== 'account' && h('div', { class: 'card nudge' },
       '🔒 Your display name is your username, so everyone in the group can see half your login. ',
       h('a', { href: '#/account' }, 'Pick a different display name'), '.');
-    if (el) app.replaceChildren(...[nudge, el].filter(Boolean));
+    // Haven't chosen team colors yet? Invite them (once they pick, or keep the Bills, it goes away everywhere).
+    const askTheme = ME && !ME.theme && view !== 'account' && h('div', { class: 'card theme-prompt' },
+      h('span', { class: 'theme-prompt-sw', 'aria-hidden': 'true' }, ['KC', 'GB', 'DAL', 'PHI', 'SF'].map((t) => h('i', { style: `background:${TEAMS[t].c1}` }))),
+      h('div', { class: 'theme-prompt-text' }, h('b', {}, '🎨 New: put the site in your team\'s colors.'), ' Only you see it.'),
+      h('div', { class: 'btns' },
+        h('a', { class: 'btn primary', href: '#/account/colors' }, 'Pick my team'),
+        h('button', { class: 'btn ghost', onclick: async (e) => {
+          e.target.disabled = true;
+          try { await api('/api/account', { method: 'POST', body: { theme: DEFAULT_TEAM } }); ME.theme = DEFAULT_TEAM; e.target.closest('.theme-prompt').remove(); toast('🦬 Bills colors it is.'); }
+          catch (ex) { e.target.disabled = false; toast(ex.message, true); }
+        } }, 'Keep the Bills')));
+    if (el) app.replaceChildren(...[nudge, askTheme, el].filter(Boolean));
+    if (view === 'account' && a === 'colors') document.getElementById('team-colors')?.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
   } catch (e) {
     if (e.status === 401) { ME = null; app.replaceChildren(viewLogin('login')); renderNav(); }
     else app.replaceChildren(h('div', { class: 'card center pad' }, h('p', { class: 'error' }, e.message)));

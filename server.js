@@ -456,8 +456,9 @@ async function api(req, res, url) {
       if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
       if (GROUP_CODE && str(b.code, 100) !== GROUP_CODE) { recordFailure(ip); throw new HttpError(403, 'Wrong group code'); }
       if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) throw new HttpError(409, 'Username taken');
-      const { lastInsertRowid } = db.prepare('INSERT INTO users(username,display_name,pass_hash,created_at) VALUES(?,?,?,?)')
-        .run(username, displayName, hashPassword(password), now());
+      const theme = TEAMS[str(b.theme, 4)] ? str(b.theme, 4) : null;
+      const { lastInsertRowid } = db.prepare('INSERT INTO users(username,display_name,pass_hash,created_at,theme) VALUES(?,?,?,?,?)')
+        .run(username, displayName, hashPassword(password), now(), theme);
       const token = createSession(Number(lastInsertRowid));
       return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, token, SESSION_DAYS * 86400) });
     }

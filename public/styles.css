@@ -359,3 +359,17 @@ a.hype-save { text-decoration: none; }
 .team-nm { flex: 1; font-weight: 700; font-size: .85rem; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; }
 .team-ab { font-size: .68rem; font-weight: 800; color: var(--muted); }
 @media (max-width: 520px) { .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* team colors at sign-up, and the prompt for people who haven't picked yet */
+.team-details { border: 1px solid var(--line); border-radius: 10px; padding: .55rem .7rem; background: var(--bg2); }
+.team-details summary { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: .5rem; list-style: none; min-height: 32px; }
+.team-details summary::-webkit-details-marker { display: none; }
+.team-details[open] summary .muted { visibility: hidden; }
+.team-details .team-grid { max-height: 46vh; overflow: auto; padding: 2px; }
+.theme-prompt { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; border-color: var(--accent); }
+.theme-prompt-sw { display: inline-flex; flex: none; }
+.theme-prompt-sw i { width: 10px; height: 26px; display: block; }
+.theme-prompt-sw i:first-child { border-radius: 4px 0 0 4px; } .theme-prompt-sw i:last-child { border-radius: 0 4px 4px 0; }
+.theme-prompt-text { flex: 1 1 200px; font-size: .92rem; }
+@media (max-width: 520px) { .theme-prompt .btns { width: 100%; } .theme-prompt .btns .btn { flex: 1; text-align: center; } }
+#team-colors { scroll-margin-top: 80px; }
