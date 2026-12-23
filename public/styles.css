@@ -304,3 +304,4 @@ ol.pairs li { justify-content: flex-start; } ol.pairs li .pill { margin-left: au
   .cmp-stats { grid-template-columns: 1fr 1fr 1fr; gap: .4rem; }
   .cmp-big { font-size: 1.2rem; }
 }
+.nudge { border-color: var(--bills-red); margin-bottom: 1rem; }

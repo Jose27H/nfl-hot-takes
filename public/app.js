@@ -9,7 +9,7 @@ const GROUP_COLOR = '#8b99b8';
 const colorFor = (uid) => { const i = USERS.findIndex((u) => u.id === uid); return i >= 0 && i < PALETTE.length ? PALETTE[i] : GROUP_COLOR; };
 const userById = (uid) => USERS.find((u) => u.id === uid);
 const nameOf = (uid) => userById(uid)?.displayName || 'Someone';
-const userLink = (uid) => { const u = userById(uid); return u ? h('a', { href: `#/u/${encodeURIComponent(u.username)}` }, u.displayName) : 'Someone'; };
+const userLink = (uid) => { const u = userById(uid); return u ? h('a', { href: `#/u/${u.id}` }, u.displayName) : 'Someone'; };
 const swatch = (uid) => h('span', { class: 'swatch', style: `background:${colorFor(uid)}` });
 // The Analytics Department 📸 — a captioned polaroid for roasting whoever's losing.
 const ROAST_CAPTIONS = [
@@ -144,7 +144,8 @@ function viewLogin(mode = 'login') {
     h('h1', {}, mode === 'login' ? 'Welcome back' : 'Join the group'),
     h('p', { class: 'muted' }, mode === 'login' ? 'Log in to defend your takes.' : 'Make an account so your bad opinions are on the record.'),
     h('label', {}, 'Username', h('input', { name: 'username', autocomplete: 'username', required: true, autocapitalize: 'none' })),
-    mode === 'signup' && h('label', {}, 'Display name', h('input', { name: 'displayName', placeholder: 'What your friends call you', maxlength: 30 })),
+    mode === 'signup' && h('label', {}, 'Display name', h('input', { name: 'displayName', placeholder: 'What your friends call you', maxlength: 30, required: true }),
+      h('span', { class: 'muted small' }, 'Everyone sees this. Your username stays private.')),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', required: true, minlength: mode === 'signup' ? 6 : null })),
     mode === 'signup' && NEEDS_CODE && h('label', {}, 'Group code', h('input', { name: 'code', required: true, placeholder: 'Ask whoever set this up' })),
     err,
@@ -368,7 +369,7 @@ async function viewBoard(pos, period) {
     h('thead', {}, h('tr', {},
       h('th', {}, '# Player'), h('th', { class: 'r', title: 'Average rank' }, 'Avg'),
       people.map((e) => h('th', { class: 'r person', title: e.period < data.period ? `Carried over from week ${e.period % 100}` : null },
-        h('a', { href: `#/u/${encodeURIComponent(e.username)}` }, e.displayName), e.period < data.period ? h('span', { class: 'carried' }, ' ↻') : null)),
+        h('a', { href: `#/u/${e.userId}` }, e.displayName), e.period < data.period ? h('span', { class: 'carried' }, ' ↻') : null)),
       h('th', { title: 'How far apart the highest and lowest ranks are' }, 'Beef 🔥'))),
     h('tbody', {}, board.rows.flatMap((r, i) => {
       const p = players[r.id];
@@ -416,7 +417,7 @@ async function viewBoard(pos, period) {
         h('span', {}, p.a.displayName, ' & ', p.b.displayName),
         h('span', { class: 'pill' + (i === 0 ? ' good' : i === pairs.length - 1 && pairs.length > 1 ? ' bad' : '') }, p.d.toFixed(1))))),
       h('h3', {}, '🧢 Most contrarian'),
-      h('ol', { class: 'pairs' }, contrarian.map((c) => h('li', {}, h('a', { href: `#/u/${encodeURIComponent(c.e.username)}` }, c.e.displayName),
+      h('ol', { class: 'pairs' }, contrarian.map((c) => h('li', {}, h('a', { href: `#/u/${c.e.userId}` }, c.e.displayName),
         h('span', { class: 'pill' }, c.d.toFixed(1))))),
     ] : h('p', { class: 'muted' }, 'Need at least two people.'));
 
@@ -439,7 +440,7 @@ async function viewBoard(pos, period) {
       h('div', { class: 'side' }, takesCard, agreeCard)));
 }
 
-async function viewUser(username) {
+async function viewUser(uid) {
   const [boards, standings] = await Promise.all([
     Promise.all(POSITIONS.map((p) => api(`/api/board?pos=${p}`))),
     api('/api/standings').catch(() => null),
@@ -447,9 +448,9 @@ async function viewUser(username) {
   let who = null;
   const cols = boards.map((data) => {
     const board = computeBoard(data.current);
-    const e = data.current.find((x) => x.username === username);
+    const e = data.current.find((x) => x.userId === uid);
     if (e) who = e;
-    const prevE = data.previous.find((x) => x.username === username);
+    const prevE = data.previous.find((x) => x.userId === uid);
     return h('div', { class: 'card' },
       h('h2', {}, POS_NAMES[data.pos]),
       e && e.list.length ? [
@@ -473,10 +474,10 @@ async function viewUser(username) {
       ] : h('p', { class: 'muted' }, 'No rankings yet. Coward.'));
   });
   return h('section', {},
-    h('div', { class: 'head-row' }, h('h1', {}, who ? `${who.displayName}'s takes` : `@${username}`),
+    h('div', { class: 'head-row' }, h('h1', {}, who ? `${who.displayName}'s takes` : userById(uid) ? `${nameOf(uid)}'s takes` : 'Nobody by that name'),
       h('a', { class: 'btn ghost', href: '#/board/QB' }, '← Board')),
     h('p', { class: 'muted small' }, '“grp #” shows where the group has a player when this person is 3+ spots off. Arrows are changes since their previous save.'),
-    receiptsCard(standings, who?.userId ?? USERS.find((u) => u.username === username)?.id),
+    receiptsCard(standings, uid),
     h('div', { class: 'user-grid' }, cols));
 }
 function receiptsCard(standings, uid) {
@@ -706,7 +707,7 @@ async function viewPlayer(id) {
 function viewAccount() {
   const form = h('form', { class: 'card auth' },
     h('h1', {}, 'Your account'),
-    h('p', { class: 'muted' }, `Logged in as @${ME.username}`),
+    h('p', { class: 'muted' }, `Logged in as @${ME.username}. Only you see your username; everyone else sees your display name.`),
     h('label', {}, 'Display name', h('input', { name: 'displayName', value: ME.displayName, maxlength: 30 })),
     h('details', {}, h('summary', {}, 'Change password'),
       h('label', {}, 'Current password', h('input', { name: 'oldPassword', type: 'password', autocomplete: 'current-password' })),
@@ -724,7 +725,7 @@ function viewAccount() {
 }
 
 // ---------- compare two people side by side ----------
-async function viewCompare(pos, aName, bName, period) {
+async function viewCompare(pos, aId, bId, period) {
   if (!POSITIONS.includes(pos)) pos = 'QB';
   const [data, { periods }] = await Promise.all([
     api(`/api/board?pos=${pos}${period ? `&period=${period}` : ''}`),
@@ -732,29 +733,29 @@ async function viewCompare(pos, aName, bName, period) {
   ]);
   const players = data.players;
   const board = computeBoard(data.current);
-  const byName = Object.fromEntries(data.current.map((e) => [e.username, e]));
+  const byId = Object.fromEntries(data.current.map((e) => [e.userId, e]));
   const ranked = data.current.slice().sort((x, y) => x.displayName.localeCompare(y.displayName));
   // Defaults: me vs. the first other person with a list
-  if (!aName) aName = byName[ME.username] ? ME.username : ranked[0]?.username;
-  if (!bName) bName = ranked.find((e) => e.username !== aName)?.username;
-  const A = byName[aName], B = byName[bName];
+  if (!aId) aId = byId[ME.id] ? ME.id : ranked[0]?.userId;
+  if (!bId) bId = ranked.find((e) => e.userId !== aId)?.userId;
+  const A = byId[aId], B = byId[bId];
   const hashFor = (o = {}) => {
-    const x = { pos, a: aName, b: bName, period, ...o };
-    return `#/compare/${x.pos}/${encodeURIComponent(x.a || '')}/${encodeURIComponent(x.b || '')}${x.period ? '/' + x.period : ''}`;
+    const x = { pos, a: aId, b: bId, period, ...o };
+    return `#/compare/${x.pos}/${x.a || 0}/${x.b || 0}${x.period ? '/' + x.period : ''}`;
   };
   const people = USERS.slice().sort((x, y) => x.displayName.localeCompare(y.displayName));
-  const picker = (val, key) => h('select', { onchange: (e) => (location.hash = hashFor({ [key]: e.target.value })) },
+  const picker = (val, key) => h('select', { onchange: (e) => (location.hash = hashFor({ [key]: Number(e.target.value) })) },
     h('option', { value: '' }, 'Pick someone…'),
-    people.map((u) => h('option', { value: u.username, selected: u.username === val, disabled: !byName[u.username] },
-      u.displayName + (byName[u.username] ? '' : ' (no list)'))));
+    people.map((u) => h('option', { value: u.id, selected: u.id === val, disabled: !byId[u.id] },
+      u.displayName + (byId[u.id] ? '' : ' (no list)'))));
   const weekSel = h('select', { onchange: (e) => (location.hash = hashFor({ period: Number(e.target.value) })) },
     periods.map((p) => h('option', { value: p, selected: p === data.period }, periodLabel(p))));
-  const swap = h('button', { class: 'btn ghost', title: 'Swap sides', onclick: () => (location.hash = hashFor({ a: bName, b: aName })) }, '⇄');
+  const swap = h('button', { class: 'btn ghost', title: 'Swap sides', onclick: () => (location.hash = hashFor({ a: bId, b: aId })) }, '⇄');
 
   const header = [
     h('div', { class: 'head-row' }, h('h1', {}, 'Compare: ', POS_NAMES[pos]),
       h('div', { class: 'row-gap' }, posTabs(pos, (p) => hashFor({ pos: p })), weekSel)),
-    h('div', { class: 'card compare-pick' }, picker(aName, 'a'), h('span', { class: 'vs' }, 'vs'), picker(bName, 'b'), swap),
+    h('div', { class: 'card compare-pick' }, picker(aId, 'a'), h('span', { class: 'vs' }, 'vs'), picker(bId, 'b'), swap),
   ];
   if (!A || !B || A === B) {
     return h('section', {}, header, h('div', { class: 'card center pad' },
@@ -768,7 +769,7 @@ async function viewCompare(pos, aName, bName, period) {
     const shown = normalizeTiers(me.tiers, me.list.length);
     return h('div', { class: 'card cmp-col' },
       h('div', { class: 'cmp-head' }, h('span', { class: 'swatch', style: `background:${colorFor(me.userId)}` }),
-        h('h2', {}, h('a', { href: `#/u/${encodeURIComponent(me.username)}` }, me.displayName)),
+        h('h2', {}, h('a', { href: `#/u/${me.userId}` }, me.displayName)),
         me.period < data.period ? h('span', { class: 'carried', title: `Carried over from week ${me.period % 100}` }, ' ↻') : null),
       h('ol', { class: 'ulist cmp-list' }, me.list.flatMap((id, i) => {
         const p = players[id];
@@ -832,14 +833,19 @@ async function route() {
     if (!ME && view !== 'signup') el = viewLogin('login');
     else if (view === 'signup') el = ME ? (go('#/board/QB'), null) : viewLogin('signup');
     else if (view === 'rank') el = await viewRank(a);
-    else if (view === 'compare') el = await viewCompare(a, decodeURIComponent(b || ''), decodeURIComponent(c || ''), Number(d) || null);
-    else if (view === 'u') el = await viewUser(decodeURIComponent(a || ''));
+    else if (view === 'compare') el = await viewCompare(a, Number(b) || null, Number(c) || null, Number(d) || null);
+    else if (view === 'u') el = await viewUser(Number(a));
     else if (view === 'account') el = viewAccount();
     else if (view === 'standings') el = await viewStandings();
     else if (view === 'recap') el = await viewRecap(Number(a) || null);
     else if (view === 'p') el = await viewPlayer(decodeURIComponent(a || ''));
     else el = await viewBoard(a, Number(b) || null);
-    if (el) app.replaceChildren(el);
+    // Display name still equal to the username? Everyone can see it, so nudge them to change it.
+    const exposed = ME && ME.displayName.toLowerCase() === ME.username.toLowerCase();
+    const nudge = exposed && view !== 'account' && h('div', { class: 'card nudge' },
+      '🔒 Your display name is your username, so everyone in the group can see half your login. ',
+      h('a', { href: '#/account' }, 'Pick a different display name'), '.');
+    if (el) app.replaceChildren(...[nudge, el].filter(Boolean));
   } catch (e) {
     if (e.status === 401) { ME = null; app.replaceChildren(viewLogin('login')); renderNav(); }
     else app.replaceChildren(h('div', { class: 'card center pad' }, h('p', { class: 'error' }, e.message)));

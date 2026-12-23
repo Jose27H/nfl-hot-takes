@@ -249,7 +249,7 @@ function weekPoints(season, week, pos) {
 }
 // Each person's list exactly as it stood at time t.
 function listsAt(pos, t) {
-  return db.prepare(`SELECT l.user_id AS userId, u.display_name AS displayName, u.username, l.list, l.tiers
+  return db.prepare(`SELECT l.user_id AS userId, u.display_name AS displayName, l.list, l.tiers
     FROM ranking_log l JOIN users u ON u.id=l.user_id
     WHERE l.pos=? AND l.id = (SELECT id FROM ranking_log l2 WHERE l2.user_id=l.user_id AND l2.pos=l.pos AND l2.saved_at<=?
                               ORDER BY l2.saved_at DESC, l2.id DESC LIMIT 1)`).all(pos, t)
@@ -304,7 +304,8 @@ async function gradedWeeks() {
   return { season: s.season, weeks };
 }
 function allUsers() {
-  return db.prepare('SELECT id, username, display_name AS displayName FROM users ORDER BY id').all();
+  // Usernames are half of a login, so other people's never leave the server: the app identifies people by id.
+  return db.prepare('SELECT id, display_name AS displayName FROM users ORDER BY id').all();
 }
 
 // ---------- "has he played this season?" ----------
@@ -412,7 +413,7 @@ const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 // Each user's ranking "as of" a period = their latest saved list at or before it.
 function effectiveRankings(pos, period) {
   return db.prepare(`
-    SELECT r.user_id AS userId, u.display_name AS displayName, u.username, r.list, r.tiers, r.period, r.updated_at AS updatedAt
+    SELECT r.user_id AS userId, u.display_name AS displayName, r.list, r.tiers, r.period, r.updated_at AS updatedAt
     FROM rankings r JOIN users u ON u.id=r.user_id
     WHERE r.pos=? AND r.period = (SELECT MAX(period) FROM rankings r2 WHERE r2.user_id=r.user_id AND r2.pos=r.pos AND r2.period<=?)
   `).all(pos, period).map((r) => ({ ...r, list: JSON.parse(r.list), tiers: JSON.parse(r.tiers) }));
@@ -443,9 +444,11 @@ async function api(req, res, url) {
       const b = await readJson(req);
       if (throttled(ip)) throw new HttpError(429, 'Too many attempts, try again later');
       const username = str(b.username, 24).toLowerCase();
-      const displayName = str(b.displayName, 30) || username;
+      const displayName = str(b.displayName, 30);
       const password = typeof b.password === 'string' ? b.password : '';
       if (!/^[a-z0-9_.-]{2,24}$/.test(username)) throw new HttpError(400, 'Username: 2–24 letters, numbers, _ . -');
+      if (!displayName) throw new HttpError(400, 'Pick a display name. That\'s what everyone sees, so your username stays private');
+      if (displayName.toLowerCase() === username) throw new HttpError(400, 'Your display name can\'t be your username. Everyone sees it, and your username is half your login');
       if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters');
       if (GROUP_CODE && str(b.code, 100) !== GROUP_CODE) { recordFailure(ip); throw new HttpError(403, 'Wrong group code'); }
       if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) throw new HttpError(409, 'Username taken');
@@ -471,6 +474,7 @@ async function api(req, res, url) {
       const me = requireUser(req);
       const b = await readJson(req);
       const displayName = str(b.displayName, 30);
+      if (displayName && displayName.toLowerCase() === me.username.toLowerCase()) throw new HttpError(400, 'Your display name can\'t be your username. Everyone sees it, and your username is half your login');
       if (displayName) db.prepare('UPDATE users SET display_name=? WHERE id=?').run(displayName, me.id);
       if (b.newPassword) {
         const u = db.prepare('SELECT pass_hash FROM users WHERE id=?').get(me.id);
