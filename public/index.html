@@ -3,13 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c2340">
+  <script>
+    // Paint in the person's team colors before anything renders (saved by themes.js)
+    try { const t = JSON.parse(localStorage.getItem('theme')); if (t && t.pal) { for (const k in t.pal) document.documentElement.style.setProperty(k, t.pal[k]); document.querySelector('meta[name="theme-color"]').content = t.pal['--team-dark']; } } catch (e) {}
+  </script>
   <title>Hot Takes HQ — NFL Rankings</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏈</text></svg>">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/board/QB"><span class="ball">🏈</span><span class="bison">🦬</span><span class="brand-text"> Hot Takes HQ</span></a>
+    <a class="brand" href="#/board/QB"><span class="ball">🏈</span><span class="bison mascot">🦬</span><span class="brand-text"> Hot Takes HQ</span></a>
     <nav id="nav"></nav>
   </header>
   <div id="weekbar" class="weekbar"></div>

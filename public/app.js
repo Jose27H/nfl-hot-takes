@@ -1,6 +1,7 @@
 // Hot Takes HQ — frontend. No framework, no build step.
 import { computeBoard, tierOf, groupTierBreaks, normalizeTiers, tierLabel, ELITE_SIZE, GRADE_DEPTH } from './consensus.js';
 import { lineChart, barChart } from './charts.js';
+import { TEAMS, DEFAULT_TEAM, applyTheme, paletteFor } from './themes.js';
 const POS_NAMES = { QB: 'Quarterbacks', RB: 'Running Backs', WR: 'Wide Receivers', TE: 'Tight Ends' };
 let ME = null, STATE = null, POSITIONS = ['QB', 'RB', 'WR', 'TE'], NEEDS_CODE = false, USERS = [];
 // Categorical palette (validated for CVD + contrast on the card surface). Color follows the person, never their rank.
@@ -78,7 +79,8 @@ const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const lastName = (p, id) => { const n = playerName(p, id).split(' '); return n.length > 1 ? n.slice(1).join(' ') : n[0]; };
 function confetti() {
   if (calm()) return;
-  const colors = ['#00338d', '#c60c30', '#ffffff', '#2563eb', '#ff4d68'];
+  const css = getComputedStyle(document.documentElement), v = (k) => css.getPropertyValue(k).trim();
+  const colors = [v('--team-1'), v('--team-2'), '#ffffff', v('--accent'), v('--accent2')];
   const box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
   for (let i = 0; i < 60; i++) {
     box.append(h('i', { style: `left:${Math.random() * 100}%;background:${pick(colors)};animation-delay:${Math.random() * 0.25}s;` +
@@ -887,7 +889,35 @@ function viewAccount() {
     try { await api('/api/account', { method: 'POST', body: Object.fromEntries(new FormData(form)) }); await boot(); toast('Saved'); route(); }
     catch (ex) { toast(ex.message, true); }
   });
-  return form;
+  return h('div', { class: 'account-wrap' }, form, themePicker());
+}
+
+// Pick your team: the whole site re-tints right away (only you see your theme)
+function themePicker() {
+  let current = ME.theme || DEFAULT_TEAM;
+  const grid = h('div', { class: 'team-grid' });
+  const draw = () => grid.replaceChildren(...Object.entries(TEAMS)
+    .sort(([, a], [, b]) => a.name.localeCompare(b.name))
+    .map(([abbr, t]) => {
+      const pal = paletteFor(abbr);
+      return h('button', { type: 'button', class: 'team-pick' + (abbr === current ? ' on' : ''), 'aria-pressed': String(abbr === current),
+        style: `--p1:${pal['--accent']};--p2:${pal['--team-2']};--pd:${pal['--card']}`, onclick: () => choose(abbr) },
+        h('span', { class: 'team-sw' }, h('i', {}), h('i', {})),
+        h('span', { class: 'team-nm' }, t.name.split(' ').pop()),
+        h('span', { class: 'team-ab' }, abbr));
+    }));
+  async function choose(abbr) {
+    if (abbr === current) return;
+    const before = current;
+    current = abbr; applyTheme(abbr); draw(); buzz(12);
+    try { await api('/api/account', { method: 'POST', body: { theme: abbr } }); ME.theme = abbr; toast(`${TEAMS[abbr].emoji} ${TEAMS[abbr].name} colors on`); }
+    catch (ex) { current = before; applyTheme(before); draw(); toast(ex.message, true); }
+  }
+  draw();
+  return h('div', { class: 'card team-card' },
+    h('h2', {}, '🎨 Your team colors'),
+    h('p', { class: 'muted small' }, 'Re-tints the whole site for you. Everyone else keeps their own.'),
+    grid);
 }
 
 // ---------- compare two people side by side ----------
@@ -1028,5 +1058,6 @@ window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); 
 async function boot() {
   const r = await api('/api/me');
   ME = r.user; STATE = r.state; POSITIONS = r.positions; NEEDS_CODE = r.needsCode; USERS = r.users || [];
+  if (ME) applyTheme(ME.theme || DEFAULT_TEAM);
 }
 boot().then(route).catch((e) => (document.getElementById('app').textContent = 'Could not reach the server: ' + e.message));

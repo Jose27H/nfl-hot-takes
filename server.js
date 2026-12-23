@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { computeBoard, gradeList, normalizeTiers, GRADE_DEPTH, TAKE_GAP } from './public/consensus.js';
+import { TEAMS } from './public/themes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -77,6 +78,9 @@ db.exec(`
   );
 `);
 // migrations
+if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='theme'").get()) {
+  db.exec('ALTER TABLE users ADD COLUMN theme TEXT'); // favorite team's colors (null = the default Bills theme)
+}
 if (!db.prepare("SELECT 1 FROM pragma_table_info('rankings') WHERE name='tiers'").get()) {
   db.exec("ALTER TABLE rankings ADD COLUMN tiers TEXT NOT NULL DEFAULT '[]'");
 }
@@ -373,7 +377,7 @@ function parseCookies(req) {
 function currentUser(req) {
   const token = parseCookies(req).sid;
   if (!token) return null;
-  return db.prepare(`SELECT u.id, u.username, u.display_name AS displayName FROM sessions s JOIN users u ON u.id=s.user_id
+  return db.prepare(`SELECT u.id, u.username, u.display_name AS displayName, u.theme FROM sessions s JOIN users u ON u.id=s.user_id
     WHERE s.token=? AND s.expires_at>?`).get(token, now()) || null;
 }
 function sessionCookie(req, token, maxAgeSec) {
@@ -475,6 +479,10 @@ async function api(req, res, url) {
       const b = await readJson(req);
       const displayName = str(b.displayName, 30);
       if (displayName && displayName.toLowerCase() === me.username.toLowerCase()) throw new HttpError(400, 'Your display name can\'t be your username. Everyone sees it, and your username is half your login');
+      if (typeof b.theme === 'string') {
+        if (b.theme && !TEAMS[b.theme]) throw new HttpError(400, 'Unknown team');
+        db.prepare('UPDATE users SET theme=? WHERE id=?').run(b.theme || null, me.id);
+      }
       if (displayName) db.prepare('UPDATE users SET display_name=? WHERE id=?').run(displayName, me.id);
       if (b.newPassword) {
         const u = db.prepare('SELECT pass_hash FROM users WHERE id=?').get(me.id);
