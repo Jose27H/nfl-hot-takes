@@ -87,6 +87,36 @@ function confetti() {
   document.body.append(box);
   setTimeout(() => box.remove(), 2600);
 }
+// The sticky hype bar, shared by the ranking screen and the board.
+function makeHype(action) {
+  const fill = h('div', { class: 'hype-fill' });
+  const count = h('b', {});
+  const spice = h('span', { class: 'hype-spice' });
+  const bubble = h('div', { class: 'hype-bubble', 'aria-live': 'polite' });
+  const el = h('div', { class: 'hype' },
+    h('div', { class: 'hype-top' }, h('span', { class: 'hype-count' }, count), spice, action),
+    h('div', { class: 'hype-track' }, fill), bubble);
+  return {
+    el, bubble,
+    say(content, kind = '') {
+      bubble.replaceChildren(...[].concat(content));
+      bubble.className = 'hype-bubble show ' + kind;
+      if (!calm()) { bubble.classList.remove('pop'); void bubble.offsetWidth; bubble.classList.add('pop'); }
+    },
+    progress(n, depth) {
+      count.textContent = n >= depth ? `${depth}/${depth} ✓${n > depth ? ` +${n - depth}` : ''}` : `${n}/${depth} ranked`;
+      fill.style.width = `${Math.min(1, n / depth) * 100}%`;
+      el.classList.toggle('complete', n >= depth);
+    },
+    spice(d) { spice.textContent = d == null ? '' : `${SPICE.find(([max]) => d < max)[1]} · ${d.toFixed(1)} off the group`; },
+  };
+}
+// A player the group's board doesn't have yet (nobody else ranked him, or too few did)
+function offBoardLine(others, id, nm, mine) {
+  const n = others.filter((e) => e.list.includes(id)).length;
+  return n ? `👀 ${nm} at #${mine}. Only ${n} other${n > 1 ? 's' : ''} ranked him, so he's not on the board yet.`
+    : pick([`👀 Nobody else has ranked ${nm}. Trailblazer or lunatic?`, `👀 ${nm}? Nobody else even has him ranked.`]);
+}
 const SPICE = [[1.5, '🐑 Sheep'], [3, '😐 Reasonable'], [5, '🌶️ Spicy'], [8, '🔥 Arsonist'], [Infinity, '☢️ Unhinged']];
 const MILESTONES = [
   [0.25, ['Quarter of the way. Keep cooking.', 'First quarter done. No punting now.']],
@@ -216,29 +246,13 @@ async function viewRank(pos) {
   const poolEl = h('div', { class: 'pool' });
 
   // ---- sticky hype bar ----
-  const fill = h('div', { class: 'hype-fill' });
-  const count = h('b', {});
-  const spice = h('span', { class: 'hype-spice' });
-  const bubble = h('div', { class: 'hype-bubble', 'aria-live': 'polite' });
   const miniSave = h('button', { class: 'btn primary hype-save', onclick: () => save() }, 'Save');
-  const hype = h('div', { class: 'hype' },
-    h('div', { class: 'hype-top' }, h('span', { class: 'hype-count' }, count), spice, miniSave),
-    h('div', { class: 'hype-track' }, fill, h('span', { class: 'hype-goal', title: 'Graded depth' })),
-    bubble);
+  const bar = makeHype(miniSave), hype = bar.el, say = bar.say;
   let lastFrac = Math.min(1, list.length / depth), celebrated = list.length >= depth;
-  function say(content, kind = '') {
-    bubble.replaceChildren(...[].concat(content));
-    bubble.className = 'hype-bubble show ' + kind;
-    if (!calm()) { bubble.classList.remove('pop'); void bubble.offsetWidth; bubble.classList.add('pop'); }
-  }
   function drawHype() {
-    const n = list.length, frac = Math.min(1, n / depth);
-    count.textContent = n >= depth ? `${depth}/${depth} ✓${n > depth ? ` +${n - depth}` : ''}` : `${n}/${depth} ranked`;
-    fill.style.width = `${frac * 100}%`;
-    hype.classList.toggle('complete', n >= depth);
+    bar.progress(list.length, depth);
     miniSave.hidden = !dirty;
-    const d = others.length && n ? distance({ list }, { list: group.rows.map((r) => r.id) }) : null;
-    spice.textContent = d == null ? '' : `${SPICE.find(([max]) => d < max)[1]} · ${d.toFixed(1)} off the group`;
+    bar.spice(others.length && list.length ? distance({ list }, { list: group.rows.map((r) => r.id) }) : null);
   }
   // React to the player just added or moved: compare with the group, buzz, and celebrate milestones.
   function react(id) {
@@ -254,7 +268,7 @@ async function viewRank(pos) {
     const g = group.byId[id]?.rank;
     let msg, kind = '';
     if (!others.length) msg = pick([`${nm} at #${mine}. Nobody else has ranked yet. You set the line.`, `${nm} #${mine}. First one in, no one to argue with yet.`]);
-    else if (!g) { msg = pick([`👀 Nobody else has ${nm} on the board. Trailblazer or lunatic?`, `👀 ${nm}? The group doesn't even have him ranked.`]); kind = 'hot'; }
+    else if (!g) { msg = offBoardLine(others, id, nm, mine); kind = 'hot'; }
     else {
       const diff = g - mine;
       if (Math.abs(diff) >= 8) { msg = `☢️ Nuclear take: ${nm} at #${mine}. Group has him #${g}.`; kind = 'nuke'; }
@@ -293,7 +307,7 @@ async function viewRank(pos) {
   function grpTag(id, mine) {
     const g = group.byId[id]?.rank;
     if (!others.length || (g && Math.abs(g - mine) < 3)) return null;
-    return h('span', { class: `tag ${!g ? 'lo' : g > mine ? 'hi' : 'lo'}`, title: g ? `The group has him #${g}` : 'Nobody else ranked him' }, g ? `grp #${g}` : 'grp —');
+    return h('span', { class: `tag ${!g ? 'lo' : g > mine ? 'hi' : 'lo'}`, title: g ? `The group has him #${g}` : 'Not on the group board yet' }, g ? `grp #${g}` : 'grp —');
   }
   function drawList() {
     cleanTiers();
@@ -418,6 +432,58 @@ function enableDrag(listEl, onDrop) {
   });
 }
 
+// Board version of the hype bar: your progress and spice for this position, and a bubble
+// you can tap to flip through your hottest takes against everyone else.
+function boardHype(pos, data) {
+  if (!ME) return null;
+  const depth = GRADE_DEPTH[pos];
+  const mine = data.current.find((e) => e.userId === ME.id);
+  const list = mine?.list || [];
+  const others = data.current.filter((e) => e.userId !== ME.id && e.list.length);
+  const group = computeBoard(others);
+  const current = data.period === STATE.period;
+  const action = current && h('a', { class: 'btn primary hype-save', href: `#/rank/${pos}` }, list.length ? 'Edit' : 'Rank');
+  const bar = makeHype(action || null);
+  bar.progress(list.length, depth);
+  bar.spice(others.length && list.length ? distance({ list }, { list: group.rows.map((r) => r.id) }) : null);
+  const plays = data.players;
+  const rankLink = (label) => current ? h('a', { class: 'btn primary hype-next', href: `#/rank/${pos}` }, label) : null;
+  if (!list.length) {
+    bar.say([`🤐 You haven't ranked ${POS_NAMES[pos].toLowerCase()}${current ? '' : ' that week'}. The group has no idea what you think. `, rankLink('Rank them →')]);
+    return bar.el;
+  }
+  // Your takes vs everyone else, spiciest first
+  const takes = list.map((id, i) => {
+    const g = group.byId[id]?.rank, m = i + 1;
+    return { id, m, g, diff: g ? g - m : null, heat: g ? Math.abs(g - m) / Math.sqrt(Math.min(m, g)) : 0 };
+  }).filter((t) => others.length && (t.g == null ? t.m <= depth : Math.abs(t.diff) >= 3))
+    .sort((a, b) => (b.g == null ? 1.5 : b.heat) - (a.g == null ? 1.5 : a.heat));
+  const lines = takes.map((t) => {
+    const nm = lastName(plays[t.id], t.id);
+    if (t.g == null) return [offBoardLine(others, t.id, nm, t.m), 'hot'];
+    if (Math.abs(t.diff) >= 8) return [`☢️ Your nuclear take: ${nm} at #${t.m}. Everyone else: #${t.g}.`, 'nuke'];
+    return [`${t.diff > 0 ? '🔥 Hot take' : '🧊 Cold take'}: you have ${nm} at #${t.m}. Everyone else: #${t.g}.`, 'hot'];
+  });
+  let i = 0;
+  const show = () => {
+    const [msg, kind] = lines[i];
+    bar.say([msg, lines.length > 1 ? h('span', { class: 'hype-more' }, ` ${i + 1}/${lines.length} · tap ›`) : ''], kind);
+  };
+  if (!others.length) bar.say(`Nobody else has ranked ${POS_NAMES[pos].toLowerCase()} yet. Your list is the board, for now.`);
+  else if (list.length < depth && current) bar.say([`${depth - list.length} more and your full top ${depth} gets graded. `, rankLink('Finish →')]);
+  else if (!lines.length) bar.say(['🐑 You agree with the group on everything. Boring. ', rankLink('Start a fight →')]);
+  else {
+    show();
+    bar.bubble.classList.add('tappable');
+    bar.bubble.setAttribute('role', 'button');
+    bar.bubble.tabIndex = 0;
+    const next = () => { i = (i + 1) % lines.length; buzz(lines[i][1] === 'nuke' ? [40, 50, 40] : 12); show(); };
+    bar.bubble.addEventListener('click', (e) => { if (!e.target.closest('a')) next(); });
+    bar.bubble.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); next(); } });
+  }
+  return bar.el;
+}
+
 async function viewBoard(pos, period) {
   if (!POSITIONS.includes(pos)) pos = 'QB';
   const [data, { periods }] = await Promise.all([
@@ -436,8 +502,9 @@ async function viewBoard(pos, period) {
     h('h1', {}, 'The Board: ', POS_NAMES[pos]),
     h('div', { class: 'row-gap' }, posTabs(pos, (p) => `#/board/${p}${period ? '/' + period : ''}`), weekSel));
 
+  const hypeEl = boardHype(pos, data);
   if (!people.length) {
-    return h('section', {}, header, h('div', { class: 'card center pad' },
+    return h('section', {}, header, hypeEl, h('div', { class: 'card center pad' },
       h('p', { class: 'big' }, '🦗'), h('p', {}, `Nobody has ranked ${POS_NAMES[pos].toLowerCase()} yet.`),
       ME && h('a', { class: 'btn primary', href: `#/rank/${pos}` }, 'Be the first')));
   }
@@ -524,7 +591,7 @@ async function viewBoard(pos, period) {
     board.rows.slice(0, 15).map((r) => `${r.rank}. ${playerName(players[r.id], r.id)} (avg ${r.avg.toFixed(1)})`).join('\n'));
 
   const last = Math.max(...people.map((e) => e.updatedAt));
-  return h('section', {}, header,
+  return h('section', {}, header, hypeEl,
     h('div', { class: 'board-grid' },
       h('div', { class: 'card scroll' },
         h('div', { class: 'card-head' },

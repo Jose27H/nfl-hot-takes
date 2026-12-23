@@ -336,3 +336,6 @@ ol.pairs li { justify-content: flex-start; } ol.pairs li .pill { margin-left: au
 }
 @media (prefers-reduced-motion: reduce) { .hype-fill { transition: none; } .hype, .hype-bubble { animation: none !important; } }
 .hype-save[hidden] { display: none; }
+.hype-bubble.tappable { cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+.hype-more { color: var(--muted); font-size: .78rem; font-weight: 600; white-space: nowrap; }
+a.hype-save { text-decoration: none; }
