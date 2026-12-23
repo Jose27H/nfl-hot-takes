@@ -66,10 +66,33 @@ const headshot = (p) => p && !p.custom
 const playerName = (p, id) => (p ? p.name : `Unknown (${id})`);
 const plink = (p, id) => h('a', { class: 'plink', href: `#/p/${encodeURIComponent(id)}` }, playerName(p, id));
 const teamTag = (p) => h('span', { class: 'team' }, p?.team || '—');
-function posTabs(active, hrefFor) {
+function posTabs(active, hrefFor, mark = () => null) {
   return h('div', { class: 'tabs' }, POSITIONS.map((pos) =>
-    h('a', { href: hrefFor(pos), class: pos === active ? 'tab active' : 'tab' }, pos)));
+    h('a', { href: hrefFor(pos), class: pos === active ? 'tab active' : 'tab' }, pos, mark(pos) && h('span', { class: 'tab-mark' }, mark(pos)))));
 }
+
+// ---------- ranking "hype": live reactions, progress, haptics, confetti ----------
+const buzz = (pattern) => { try { navigator.vibrate?.(pattern); } catch {} }; // Android only; iOS Safari ignores it
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const lastName = (p, id) => { const n = playerName(p, id).split(' '); return n.length > 1 ? n.slice(1).join(' ') : n[0]; };
+function confetti() {
+  if (calm()) return;
+  const colors = ['#00338d', '#c60c30', '#ffffff', '#2563eb', '#ff4d68'];
+  const box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+  for (let i = 0; i < 60; i++) {
+    box.append(h('i', { style: `left:${Math.random() * 100}%;background:${pick(colors)};animation-delay:${Math.random() * 0.25}s;` +
+      `--dx:${(Math.random() - 0.5) * 160}px;--r:${Math.random() * 720 - 360}deg;animation-duration:${1.2 + Math.random() * 0.9}s` }));
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 2600);
+}
+const SPICE = [[1.5, '🐑 Sheep'], [3, '😐 Reasonable'], [5, '🌶️ Spicy'], [8, '🔥 Arsonist'], [Infinity, '☢️ Unhinged']];
+const MILESTONES = [
+  [0.25, ['Quarter of the way. Keep cooking.', 'First quarter done. No punting now.']],
+  [0.5, ['Halftime. Get back out there.', 'Halfway. No kneeling it out.']],
+  [0.75, ['Red zone. Punch it in.', 'Two-minute drill. Almost there.']],
+];
 async function getPlayers(pos) {
   if (!playerCache[pos]) {
     const r = await api(`/api/players?pos=${pos}`);
@@ -171,7 +194,13 @@ function viewLogin(mode = 'login') {
 
 async function viewRank(pos) {
   if (!POSITIONS.includes(pos)) pos = 'QB';
-  const [{ rankings, players: known }, pool] = await Promise.all([api('/api/my-rankings'), getPlayers(pos)]);
+  const [{ rankings, players: known }, pool, boardData] = await Promise.all([
+    api('/api/my-rankings'), getPlayers(pos), api(`/api/board?pos=${pos}`).catch(() => null)]);
+  // The group without me, to react to each move against
+  const others = (boardData?.current || []).filter((e) => e.userId !== ME.id && e.list.length);
+  const group = computeBoard(others);
+  const depth = GRADE_DEPTH[pos];
+  const doneFor = (p) => rankings[p].period === STATE.period && rankings[p].list.length >= GRADE_DEPTH[p];
   const playedOnly = playerCache[pos + ':playedOnly'];
   const byId = { ...known };
   for (const p of pool) byId[p.id] = p;
@@ -186,7 +215,59 @@ async function viewRank(pos) {
   const search = h('input', { type: 'search', placeholder: `Search ${POS_NAMES[pos].toLowerCase()}…`, oninput: drawPool });
   const poolEl = h('div', { class: 'pool' });
 
-  function markDirty() { dirty = true; drawStatus(); }
+  // ---- sticky hype bar ----
+  const fill = h('div', { class: 'hype-fill' });
+  const count = h('b', {});
+  const spice = h('span', { class: 'hype-spice' });
+  const bubble = h('div', { class: 'hype-bubble', 'aria-live': 'polite' });
+  const miniSave = h('button', { class: 'btn primary hype-save', onclick: () => save() }, 'Save');
+  const hype = h('div', { class: 'hype' },
+    h('div', { class: 'hype-top' }, h('span', { class: 'hype-count' }, count), spice, miniSave),
+    h('div', { class: 'hype-track' }, fill, h('span', { class: 'hype-goal', title: 'Graded depth' })),
+    bubble);
+  let lastFrac = Math.min(1, list.length / depth), celebrated = list.length >= depth;
+  function say(content, kind = '') {
+    bubble.replaceChildren(...[].concat(content));
+    bubble.className = 'hype-bubble show ' + kind;
+    if (!calm()) { bubble.classList.remove('pop'); void bubble.offsetWidth; bubble.classList.add('pop'); }
+  }
+  function drawHype() {
+    const n = list.length, frac = Math.min(1, n / depth);
+    count.textContent = n >= depth ? `${depth}/${depth} ✓${n > depth ? ` +${n - depth}` : ''}` : `${n}/${depth} ranked`;
+    fill.style.width = `${frac * 100}%`;
+    hype.classList.toggle('complete', n >= depth);
+    miniSave.hidden = !dirty;
+    const d = others.length && n ? distance({ list }, { list: group.rows.map((r) => r.id) }) : null;
+    spice.textContent = d == null ? '' : `${SPICE.find(([max]) => d < max)[1]} · ${d.toFixed(1)} off the group`;
+  }
+  // React to the player just added or moved: compare with the group, buzz, and celebrate milestones.
+  function react(id) {
+    drawHype();
+    const n = list.length, frac = Math.min(1, n / depth);
+    const crossed = MILESTONES.filter(([m]) => lastFrac < m && frac >= m).pop();
+    lastFrac = frac;
+    if (n >= depth && !celebrated) {
+      celebrated = true; confetti(); buzz([30, 60, 30, 60, 120]);
+      return say([`🏈 TOUCHDOWN. Your top ${depth} is set. `, h('b', {}, 'Hit Save to lock it in.')], 'big');
+    }
+    const p = byId[id], mine = list.indexOf(id) + 1, nm = lastName(p, id);
+    const g = group.byId[id]?.rank;
+    let msg, kind = '';
+    if (!others.length) msg = pick([`${nm} at #${mine}. Nobody else has ranked yet. You set the line.`, `${nm} #${mine}. First one in, no one to argue with yet.`]);
+    else if (!g) { msg = pick([`👀 Nobody else has ${nm} on the board. Trailblazer or lunatic?`, `👀 ${nm}? The group doesn't even have him ranked.`]); kind = 'hot'; }
+    else {
+      const diff = g - mine;
+      if (Math.abs(diff) >= 8) { msg = `☢️ Nuclear take: ${nm} at #${mine}. Group has him #${g}.`; kind = 'nuke'; }
+      else if (Math.abs(diff) >= 3) { msg = `${diff > 0 ? '🔥 Hot take' : '🧊 Cold take'}: ${nm} at #${mine}. Group has him #${g}.`; kind = 'hot'; }
+      else if (diff === 0) msg = pick([`🤝 ${nm} at #${mine}. Exactly where the group has him.`, `🐑 ${nm} #${mine}. Same as everyone. Brave.`]);
+      else msg = `✅ ${nm} at #${mine}. Group says #${g}.`;
+    }
+    if (crossed) msg += ' · ' + pick(crossed[1]);
+    buzz(kind === 'nuke' ? [40, 50, 40, 50, 40] : kind === 'hot' ? [25, 40, 25] : 10);
+    say(msg, kind);
+  }
+
+  function markDirty() { dirty = true; drawStatus(); drawHype(); }
   function drawStatus() {
     status.textContent = dirty ? 'Unsaved changes'
       : saved.period
@@ -198,7 +279,7 @@ async function viewRank(pos) {
   }
   function move(i, j) {
     if (j < 0 || j >= list.length) return;
-    const [x] = list.splice(i, 1); list.splice(j, 0, x); markDirty(); drawList();
+    const [x] = list.splice(i, 1); list.splice(j, 0, x); markDirty(); drawList(); react(x);
   }
   function cleanTiers() { tiers = new Set([...tiers].filter((t) => t >= 1 && t < list.length)); }
   const shownTiers = () => normalizeTiers([...tiers], list.length); // explicit breaks + the Elite cap
@@ -206,7 +287,13 @@ async function viewRank(pos) {
   function removeAt(i) {
     list.splice(i, 1);
     tiers = new Set([...tiers].map((t) => (t > i ? t - 1 : t)));
-    cleanTiers(); markDirty(); drawList(); drawPool();
+    cleanTiers(); markDirty(); drawList(); drawPool(); lastFrac = Math.min(1, list.length / depth);
+  }
+  // Where the group has him, when you're 3+ spots off
+  function grpTag(id, mine) {
+    const g = group.byId[id]?.rank;
+    if (!others.length || (g && Math.abs(g - mine) < 3)) return null;
+    return h('span', { class: `tag ${!g ? 'lo' : g > mine ? 'hi' : 'lo'}`, title: g ? `The group has him #${g}` : 'Nobody else ranked him' }, g ? `grp #${g}` : 'grp —');
   }
   function drawList() {
     cleanTiers();
@@ -225,7 +312,7 @@ async function viewRank(pos) {
           if (to >= 1 && to <= list.length) move(i, to - 1);
         } }, i + 1),
         headshot(p),
-        h('span', { class: 'name' }, playerName(p, id), ' ', teamTag(p)),
+        h('span', { class: 'name' }, playerName(p, id), ' ', teamTag(p), grpTag(id, i + 1)),
         h('span', { class: 'ctrls' },
           h('button', { class: 'icon', title: 'Up', 'aria-label': 'Move up', onclick: () => move(i, i - 1), disabled: i === 0 }, '▲'),
           h('button', { class: 'icon', title: 'Down', 'aria-label': 'Move down', onclick: () => move(i, i + 1), disabled: i === list.length - 1 }, '▼'),
@@ -243,7 +330,7 @@ async function viewRank(pos) {
     const inList = new Set(list);
     const matches = pool.filter((p) => !inList.has(p.id) && (!q || p.name.toLowerCase().includes(q) || (p.team || '').toLowerCase() === q));
     poolEl.replaceChildren(...matches.slice(0, 60).map((p) =>
-      h('button', { class: 'poolrow', onclick: () => { list.push(p.id); markDirty(); drawList(); drawPool(); listEl.lastChild?.scrollIntoView({ block: 'nearest' }); } },
+      h('button', { class: 'poolrow', onclick: () => { list.push(p.id); markDirty(); drawList(); drawPool(); react(p.id); } },
         headshot(p), h('span', { class: 'name' }, p.name), teamTag(p), h('span', { class: 'add' }, '+'))));
     if (!matches.length) poolEl.append(h('p', { class: 'muted small pad' }, q ? 'Nobody matches. Add them below 👇' : 'Everyone is ranked. Absolute madman.'));
   }
@@ -251,7 +338,14 @@ async function viewRank(pos) {
     try {
       saveBtn.disabled = true;
       const r = await api('/api/rankings', { method: 'PUT', body: { pos, list, tiers: shownTiers() } });
-      saved.period = r.period; dirty = false; drawStatus(); toast(`${pos} rankings saved for week ${r.period % 100} ✅`);
+      saved.period = r.period; saved.list = [...list]; dirty = false; drawStatus(); drawHype();
+      tabsEl.replaceChildren(...posTabs(pos, (p) => `#/rank/${p}`, (p) => (doneFor(p) ? '✓' : null)).childNodes); toast(`${pos} rankings saved for week ${r.period % 100} ✅`);
+      buzz(15);
+      const next = [...POSITIONS.slice(POSITIONS.indexOf(pos) + 1), ...POSITIONS.slice(0, POSITIONS.indexOf(pos))].find((p) => !doneFor(p));
+      if (list.length >= depth) say(next
+        ? ['🔒 Locked in. ', h('a', { class: 'btn primary hype-next', href: `#/rank/${next}` }, `Next up: ${POS_NAMES[next]} →`)]
+        : ['🏆 All four positions done. ', h('a', { class: 'btn primary hype-next', href: '#/board/QB' }, 'See the board →')], 'big');
+      else say(`Saved. ${depth - list.length} more and your full top ${depth} gets graded.`);
     } catch (e) { toast(e.message, true); } finally { saveBtn.disabled = false; }
   }
   const custom = h('form', { class: 'custom' },
@@ -266,17 +360,22 @@ async function viewRank(pos) {
       if (!pool.some((p) => p.id === player.id)) pool.unshift(player);
       byId[player.id] = player;
       if (!list.includes(player.id)) list.push(player.id);
-      custom.reset(); markDirty(); drawList(); drawPool();
+      custom.reset(); markDirty(); drawList(); drawPool(); react(player.id);
     } catch (ex) { toast(ex.message, true); }
   });
   const share = () => copyText(`My ${pos} rankings (${periodLabel(STATE.period)}):\n` +
     list.map((id, i) => { const sh = shownTiers(); return `${i === 0 || sh.includes(i) ? `— ${tierLabel(tierOf(i, sh))} —\n` : ''}${i + 1}. ${playerName(byId[id], id)}`; }).join('\n'));
 
-  drawList(); drawPool(); drawStatus();
+  const tabsEl = posTabs(pos, (p) => `#/rank/${p}`, (p) => (doneFor(p) ? '✓' : null));
+  drawList(); drawPool(); drawStatus(); drawHype();
+  say(list.length >= depth ? (others.length ? `Your top ${depth} is in. Shuffle it and see who you're fighting with.` : `Your top ${depth} is in.`)
+    : list.length ? `${depth - list.length} to go. Top ${depth} get graded against real points.`
+    : `Tap players below, best first. Top ${depth} get graded against real points.`);
   return h('section', {},
     h('div', { class: 'head-row' },
       h('h1', {}, 'My ', POS_NAMES[pos]),
-      posTabs(pos, (p) => `#/rank/${p}`)),
+      tabsEl),
+    hype,
     h('div', { class: 'rank-grid' },
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('div', {}, h('h2', {}, 'Your list'), status),
