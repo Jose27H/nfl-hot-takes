@@ -194,12 +194,13 @@ function renderNav() {
 
 // Sign-up: pick your team's colors (previews live; Bills by default)
 function signupTeamPicker() {
-  const input = h('input', { type: 'hidden', name: 'theme', value: DEFAULT_TEAM });
+  const start = currentLocalTeam();
+  const input = h('input', { type: 'hidden', name: 'theme', value: start });
   const label = h('b', {});
   const show = (abbr) => (label.textContent = `${TEAMS[abbr].emoji} ${TEAMS[abbr].name.split(' ').pop()}`);
-  const grid = teamGrid(DEFAULT_TEAM, (abbr) => { input.value = abbr; grid.set(abbr); applyTheme(abbr); show(abbr); buzz(12); });
-  show(DEFAULT_TEAM);
-  applyTheme(DEFAULT_TEAM);
+  const grid = teamGrid(start, (abbr) => { input.value = abbr; grid.set(abbr); applyTheme(abbr); show(abbr); buzz(12); });
+  show(start);
+  applyTheme(start);
   return h('details', { class: 'team-details' },
     h('summary', {}, h('span', {}, 'Team colors: ', label), h('span', { class: 'muted small' }, 'tap to change')),
     h('p', { class: 'muted small' }, 'The whole site shows in your team\'s colors. You can change it later.'),
@@ -229,6 +230,7 @@ function viewLogin(mode = 'login') {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(form));
+    if (mode === 'signup') body.theme = currentLocalTeam(); // whatever they picked, here or from the header
     try {
       await api(mode === 'login' ? '/api/login' : '/api/signup', { method: 'POST', body });
       await boot();
@@ -904,7 +906,7 @@ function viewAccount() {
     try { await api('/api/account', { method: 'POST', body: Object.fromEntries(new FormData(form)) }); await boot(); toast('Saved'); route(); }
     catch (ex) { toast(ex.message, true); }
   });
-  return h('div', { class: 'account-wrap' }, form, themePicker());
+  return h('div', { class: 'account-wrap' }, themePicker(), form);
 }
 
 // A grid of all 32 teams' colors. onPick(abbr) is called when one is tapped.
@@ -925,21 +927,50 @@ function teamGrid(current, onPick) {
 }
 
 // Pick your team: the whole site re-tints right away (only you see your theme)
+// Switch to a team's colors right away and save it to your account (or just this device when logged out).
+async function setTeam(abbr, grid) {
+  const before = (ME && ME.theme) || currentLocalTeam();
+  applyTheme(abbr); grid?.set(abbr); buzz(12);
+  if (!ME) return;
+  try {
+    await api('/api/account', { method: 'POST', body: { theme: abbr } });
+    ME.theme = abbr; toast(`${TEAMS[abbr].emoji} ${TEAMS[abbr].name} colors on`);
+    document.querySelector('.theme-prompt')?.remove();
+  } catch (ex) { applyTheme(before); grid?.set(before); toast(ex.message, true); }
+}
+function currentLocalTeam() {
+  try { return JSON.parse(localStorage.getItem('theme'))?.abbr || DEFAULT_TEAM; } catch { return DEFAULT_TEAM; }
+}
+
 function themePicker() {
-  let current = ME.theme || DEFAULT_TEAM;
-  const grid = teamGrid(current, choose);
-  async function choose(abbr) {
-    if (abbr === current && ME.theme) return;
-    const before = current;
-    current = abbr; applyTheme(abbr); grid.set(abbr); buzz(12);
-    try { await api('/api/account', { method: 'POST', body: { theme: abbr } }); ME.theme = abbr; toast(`${TEAMS[abbr].emoji} ${TEAMS[abbr].name} colors on`); }
-    catch (ex) { current = before; applyTheme(before); grid.set(before); toast(ex.message, true); }
-  }
+  const grid = teamGrid((ME && ME.theme) || DEFAULT_TEAM, (abbr) => setTeam(abbr, grid));
   return h('div', { class: 'card team-card', id: 'team-colors' },
-    h('h2', {}, '🎨 Your team colors'),
-    h('p', { class: 'muted small' }, 'Re-tints the whole site for you. Everyone else keeps their own.'),
+    h('h2', {}, '🎨 Team colors'),
+    h('p', { class: 'muted small' }, 'Change it any time: here, or by tapping the mascot next to the 🏈 at the top. Only you see your colors.'),
     grid.el);
 }
+
+// Bottom sheet with the team picker, opened from the mascot in the header on any page.
+function openThemeSheet() {
+  if (document.querySelector('.sheet-back')) return;
+  const grid = teamGrid((ME && ME.theme) || currentLocalTeam(), (abbr) => setTeam(abbr, grid));
+  const close = () => { back.classList.remove('open'); setTimeout(() => back.remove(), calm() ? 0 : 220); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Team colors' },
+    h('div', { class: 'sheet-head' },
+      h('h2', {}, '🎨 Team colors'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => close() }, 'Done')),
+    h('p', { class: 'muted small' }, 'Tap a team. The site changes right away, and only you see it.'),
+    grid.el);
+  const back = h('div', { class: 'sheet-back', onclick: (e) => { if (e.target === back) close(); } }, sheet);
+  document.body.append(back);
+  document.addEventListener('keydown', onKey);
+  requestAnimationFrame(() => back.classList.add('open'));
+  // Show the current team without moving the page underneath
+  const on = sheet.querySelector('.team-pick.on');
+  if (on) sheet.scrollTop = Math.max(0, on.offsetTop - sheet.clientHeight / 2 + on.offsetHeight / 2);
+}
+document.getElementById('mascot-btn').addEventListener('click', openThemeSheet);
 
 // ---------- compare two people side by side ----------
 async function viewCompare(pos, aId, bId, period) {
