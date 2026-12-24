@@ -25,6 +25,7 @@ GROUP_CODE=pickacode npm start      # → http://localhost:3000
 ```
 
 Optional settings (environment variables): `SCORING` = `ppr` (default), `half` or `std` for grading.
+`ADMIN_USERNAMES` = comma-separated usernames that can remove accounts (default `jose27h`). Admins get a "🛠️ Admin: manage accounts" button on their account page, listing everyone least-active first.
 
 `GROUP_CODE` is optional but recommended: anyone signing up must enter it, so randos with the link can't join. Data lives in `./data/nfl.db` (set `DATA_DIR` to move it). **Back this file up — it's everything.**
 

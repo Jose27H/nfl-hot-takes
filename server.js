@@ -13,6 +13,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const GROUP_CODE = process.env.GROUP_CODE || ''; // if set, required to sign up
+// Usernames that can manage accounts (comma-separated). Defaults to the app's owner.
+const ADMIN_USERNAMES = new Set((process.env.ADMIN_USERNAMES ?? 'jose27h').split(',').map((u) => u.trim().toLowerCase()).filter(Boolean));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const POSITIONS = ['QB', 'RB', 'WR', 'TE'];
 const SESSION_DAYS = 60;
@@ -78,6 +80,9 @@ db.exec(`
   );
 `);
 // migrations
+if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='last_seen'").get()) {
+  db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER'); // last time they used the site (updated at most every 10 min)
+}
 if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='theme'").get()) {
   db.exec('ALTER TABLE users ADD COLUMN theme TEXT'); // favorite team's colors (null = the default Bills theme)
 }
@@ -377,8 +382,18 @@ function parseCookies(req) {
 function currentUser(req) {
   const token = parseCookies(req).sid;
   if (!token) return null;
-  return db.prepare(`SELECT u.id, u.username, u.display_name AS displayName, u.theme FROM sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.token=? AND s.expires_at>?`).get(token, now()) || null;
+  const u = db.prepare(`SELECT u.id, u.username, u.display_name AS displayName, u.theme, u.last_seen AS lastSeen FROM sessions s JOIN users u ON u.id=s.user_id
+    WHERE s.token=? AND s.expires_at>?`).get(token, now());
+  if (!u) return null;
+  const t = now();
+  if (!u.lastSeen || t - u.lastSeen > 10 * 60 * 1000) db.prepare('UPDATE users SET last_seen=? WHERE id=?').run(t, u.id);
+  const { lastSeen, ...user } = u;
+  return { ...user, isAdmin: ADMIN_USERNAMES.has(u.username.toLowerCase()) };
+}
+function requireAdmin(req) {
+  const u = requireUser(req);
+  if (!u.isAdmin) throw new HttpError(403, 'Admins only');
+  return u;
 }
 function sessionCookie(req, token, maxAgeSec) {
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
@@ -436,6 +451,27 @@ async function api(req, res, url) {
   const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
 
   switch (route) {
+    case 'GET /api/admin/users': {
+      requireAdmin(req);
+      const users = db.prepare(`SELECT u.id, u.username, u.display_name AS displayName, u.created_at AS createdAt, u.last_seen AS lastSeen,
+          (SELECT MAX(saved_at) FROM ranking_log l WHERE l.user_id=u.id) AS lastSave,
+          (SELECT COUNT(*) FROM ranking_log l WHERE l.user_id=u.id) AS saves
+        FROM users u`).all()
+        .map((u) => ({ ...u, isAdmin: ADMIN_USERNAMES.has(u.username.toLowerCase()), lastActive: Math.max(u.createdAt, u.lastSeen || 0, u.lastSave || 0) }))
+        .sort((a, b) => a.lastActive - b.lastActive);
+      return send(res, 200, { users });
+    }
+    case 'POST /api/admin/delete-user': {
+      const me = requireAdmin(req);
+      const b = await readJson(req);
+      const u = db.prepare('SELECT id, username FROM users WHERE id=?').get(Number(b.id));
+      if (!u) throw new HttpError(404, 'No such account');
+      if (u.id === me.id) throw new HttpError(400, "You can't remove your own account here");
+      if (ADMIN_USERNAMES.has(u.username.toLowerCase())) throw new HttpError(400, "Admins can't be removed");
+      db.prepare('DELETE FROM users WHERE id=?').run(u.id); // sessions, rankings and their save log go with it
+      gradeCache.clear();
+      return send(res, 200, { ok: true });
+    }
     case 'GET /api/me': {
       const s = await nflState();
       const user = currentUser(req);

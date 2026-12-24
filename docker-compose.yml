@@ -10,6 +10,8 @@ services:
       GROUP_CODE: ${GROUP_CODE:-}
       # Fantasy scoring used for grading: ppr (default), half or std
       SCORING: ${SCORING:-ppr}
+      # Usernames that can remove accounts (comma-separated)
+      ADMIN_USERNAMES: ${ADMIN_USERNAMES:-jose27h}
     ports:
       - "${HOST_PORT:-3000}:3000"
     volumes:

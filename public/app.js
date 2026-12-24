@@ -906,7 +906,8 @@ function viewAccount() {
     try { await api('/api/account', { method: 'POST', body: Object.fromEntries(new FormData(form)) }); await boot(); toast('Saved'); route(); }
     catch (ex) { toast(ex.message, true); }
   });
-  return h('div', { class: 'account-wrap' }, themePicker(), form);
+  return h('div', { class: 'account-wrap' }, themePicker(), form,
+    ME.isAdmin && h('a', { class: 'btn ghost admin-link', href: '#/admin' }, '🛠️ Admin: manage accounts'));
 }
 
 // A grid of all 32 teams' colors. onPick(abbr) is called when one is tapped.
@@ -971,6 +972,50 @@ function openThemeSheet() {
   if (on) sheet.scrollTop = Math.max(0, on.offsetTop - sheet.clientHeight / 2 + on.offsetHeight / 2);
 }
 document.getElementById('mascot-btn').addEventListener('click', openThemeSheet);
+
+// ---------- admin: remove inactive accounts ----------
+const INACTIVE_DAYS = 30;
+const ago = (t) => {
+  const d = Math.floor((Date.now() - t) / 86400000);
+  return d < 1 ? 'today' : d === 1 ? 'yesterday' : d < 60 ? `${d} days ago` : `${Math.round(d / 30)} months ago`;
+};
+async function viewAdmin() {
+  if (!ME.isAdmin) return h('div', { class: 'card center pad' }, h('p', {}, 'Admins only.'));
+  const { users } = await api('/api/admin/users');
+  let onlyInactive = false;
+  const listEl = h('div', { class: 'admin-list' });
+  const isInactive = (u) => Date.now() - u.lastActive > INACTIVE_DAYS * 86400000;
+  const draw = () => {
+    const shown = users.filter((u) => !onlyInactive || isInactive(u));
+    listEl.replaceChildren(...shown.map((u) => h('div', { class: 'card admin-row' },
+      h('div', { class: 'admin-who' },
+        h('b', {}, u.displayName), ' ', h('span', { class: 'muted small' }, `@${u.username}`),
+        u.isAdmin && h('span', { class: 'tag hi' }, 'admin'),
+        isInactive(u) && h('span', { class: 'tag lo' }, 'inactive')),
+      h('div', { class: 'muted small' },
+        `Last active ${ago(u.lastActive)} · joined ${new Date(u.createdAt).toLocaleDateString()} · ${u.saves} save${u.saves === 1 ? '' : 's'}`,
+        u.lastSave ? ` · last ranking ${ago(u.lastSave)}` : ' · never ranked'),
+      !u.isAdmin && u.id !== ME.id && h('button', { class: 'btn danger', onclick: () => remove(u) }, 'Remove'))));
+    if (!shown.length) listEl.append(h('p', { class: 'muted center pad' }, `Nobody's been gone ${INACTIVE_DAYS}+ days. 👏`));
+  };
+  async function remove(u) {
+    if (!confirm(`Remove ${u.displayName} (@${u.username})?\n\nThis deletes the account and all of their rankings, and takes them out of past weeks' grading. This can't be undone.`)) return;
+    try {
+      await api('/api/admin/delete-user', { method: 'POST', body: { id: u.id } });
+      users.splice(users.indexOf(u), 1);
+      USERS = USERS.filter((x) => x.id !== u.id);
+      draw(); toast(`${u.displayName} removed`);
+    } catch (ex) { toast(ex.message, true); }
+  }
+  draw();
+  const inactiveCount = users.filter(isInactive).length;
+  return h('section', { class: 'admin' },
+    h('div', { class: 'head-row' }, h('h1', {}, '🛠️ Accounts'), h('a', { class: 'btn ghost', href: '#/account' }, '← Account')),
+    h('p', { class: 'muted small' }, `${users.length} account${users.length === 1 ? '' : 's'}, least active first. `,
+      `"Inactive" = no visit or save in ${INACTIVE_DAYS}+ days (${inactiveCount} right now). Visits are only tracked from this update on, so before that it goes by their last save.`),
+    h('label', { class: 'admin-filter' }, h('input', { type: 'checkbox', onchange: (e) => { onlyInactive = e.target.checked; draw(); } }), ' Only show inactive'),
+    listEl);
+}
 
 // ---------- compare two people side by side ----------
 async function viewCompare(pos, aId, bId, period) {
@@ -1084,6 +1129,7 @@ async function route() {
     else if (view === 'compare') el = await viewCompare(a, Number(b) || null, Number(c) || null, Number(d) || null);
     else if (view === 'u') el = await viewUser(Number(a));
     else if (view === 'account') el = viewAccount();
+    else if (view === 'admin') el = await viewAdmin();
     else if (view === 'standings') el = await viewStandings();
     else if (view === 'recap') el = await viewRecap(Number(a) || null);
     else if (view === 'p') el = await viewPlayer(decodeURIComponent(a || ''));
